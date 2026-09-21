@@ -1,0 +1,90 @@
+import json
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .models import LoreEntity, PipelineRun
+
+
+class Repository:
+    """Small durable store. JSON payloads keep the MVP schema flexible."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.path)
+        con.row_factory = sqlite3.Row
+        return con
+
+    def _init_schema(self) -> None:
+        with self._connect() as con:
+            con.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT NOT NULL,
+                    stage TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS ix_runs_project ON runs(project_id);
+                CREATE TABLE IF NOT EXISTS lore (
+                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL,
+                    kind TEXT NOT NULL, payload TEXT NOT NULL,
+                    UNIQUE(project_id, name, kind)
+                );
+                """
+            )
+
+    def save_run(self, run: PipelineRun) -> PipelineRun:
+        run.updated_at = datetime.now(UTC)
+        with self._connect() as con:
+            con.execute(
+                """INSERT INTO runs(id, project_id, status, stage, payload, updated_at)
+                VALUES(?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET status=excluded.status, stage=excluded.stage,
+                payload=excluded.payload, updated_at=excluded.updated_at""",
+                (run.id, run.project_id, run.status, run.stage, run.model_dump_json(), run.updated_at.isoformat()),
+            )
+        return run
+
+    def get_run(self, run_id: str) -> PipelineRun | None:
+        with self._connect() as con:
+            row = con.execute("SELECT payload FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return PipelineRun.model_validate_json(row["payload"]) if row else None
+
+    def list_runs(self) -> list[PipelineRun]:
+        with self._connect() as con:
+            rows = con.execute("SELECT payload FROM runs ORDER BY updated_at DESC").fetchall()
+        return [PipelineRun.model_validate_json(row["payload"]) for row in rows]
+
+    def upsert_lore(self, entity: LoreEntity) -> LoreEntity:
+        with self._connect() as con:
+            existing = con.execute(
+                "SELECT id FROM lore WHERE project_id=? AND name=? AND kind=?",
+                (entity.project_id, entity.name, entity.kind),
+            ).fetchone()
+            if existing:
+                entity.id = existing["id"]
+            con.execute(
+                """INSERT INTO lore(id, project_id, name, kind, payload) VALUES(?,?,?,?,?)
+                ON CONFLICT(project_id,name,kind) DO UPDATE SET payload=excluded.payload""",
+                (entity.id, entity.project_id, entity.name, entity.kind, entity.model_dump_json()),
+            )
+        return entity
+
+    def get_lore(self, project_id: str) -> list[LoreEntity]:
+        with self._connect() as con:
+            rows = con.execute("SELECT payload FROM lore WHERE project_id=?", (project_id,)).fetchall()
+        return [LoreEntity.model_validate(json.loads(row["payload"])) for row in rows]
+
+    def assign_voice(self, project_id: str, lore_id: str, voice_id: str) -> LoreEntity | None:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT payload FROM lore WHERE project_id=? AND id=?", (project_id, lore_id)
+            ).fetchone()
+        if not row:
+            return None
+        entity = LoreEntity.model_validate_json(row["payload"])
+        entity.voice_id = voice_id
+        return self.upsert_lore(entity)

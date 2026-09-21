@@ -1,0 +1,12 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - creator-data:/data
+    environment:
+      CC_MODE: mock
+
+volumes:
+  creator-data:
