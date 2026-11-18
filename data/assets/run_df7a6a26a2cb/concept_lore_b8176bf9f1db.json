@@ -1,0 +1,10 @@
+{
+  "provider": "mock-image",
+  "entity": "Чжан Е",
+  "prompt": "character sheet, consistent face, Чжан Е, neutral background",
+  "views": [
+    "front",
+    "three-quarter",
+    "profile"
+  ]
+}

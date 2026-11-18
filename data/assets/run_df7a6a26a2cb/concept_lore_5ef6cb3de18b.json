@@ -1,0 +1,10 @@
+{
+  "provider": "mock-image",
+  "entity": "Сыпыргайша",
+  "prompt": "character sheet, consistent face, Сыпыргайша, neutral background",
+  "views": [
+    "front",
+    "three-quarter",
+    "profile"
+  ]
+}

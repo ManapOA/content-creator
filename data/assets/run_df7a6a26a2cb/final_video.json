@@ -1,0 +1,18 @@
+{
+  "provider": "mock-editor",
+  "scene_order": [
+    "scene_f5e0774399f6",
+    "scene_992d407c586c",
+    "scene_6c822b115729"
+  ],
+  "inputs": [
+    "data\\assets\\run_df7a6a26a2cb\\audio_scene_f5e0774399f6_248a1dee47.json",
+    "data\\assets\\run_df7a6a26a2cb\\audio_scene_992d407c586c_856c2b1ce6.json",
+    "data\\assets\\run_df7a6a26a2cb\\audio_scene_992d407c586c_7ecdd4e18d.json",
+    "data\\assets\\run_df7a6a26a2cb\\audio_scene_992d407c586c_af7c2e2904.json",
+    "data\\assets\\run_df7a6a26a2cb\\audio_scene_6c822b115729_e2d43df98c.json",
+    "data\\assets\\run_df7a6a26a2cb\\video_scene_f5e0774399f6_v1.json",
+    "data\\assets\\run_df7a6a26a2cb\\video_scene_992d407c586c_v1.json",
+    "data\\assets\\run_df7a6a26a2cb\\video_scene_6c822b115729_v1.json"
+  ]
+}

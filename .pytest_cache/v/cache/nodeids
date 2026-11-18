@@ -1,0 +1,6 @@
+[
+  "tests/test_api.py::test_dashboard_and_diagnostics",
+  "tests/test_api.py::test_missing_run_is_404",
+  "tests/test_pipeline.py::test_completed_run_is_idempotent",
+  "tests/test_pipeline.py::test_end_to_end_pipeline"
+]
