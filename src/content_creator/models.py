@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -52,6 +52,9 @@ class Scene(BaseModel):
     hook: str = ""
     sound_prompt: str = ""
     shots: list[str] = Field(default_factory=list)
+    camera: str = ""
+    continuity: str = ""
+    end_frame: str = ""
 
 
 class LoreEntity(BaseModel):
@@ -105,6 +108,24 @@ class Artifact(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class FalQueueJob(BaseModel):
+    request_id: str
+    status_url: str
+    response_url: str
+
+
+class FalClipAttempt(BaseModel):
+    scene_id: str
+    attempt: int
+    manual: bool
+    seconds: int
+    resolution: str
+    visual_prompt: str
+    state: Literal["reserved", "submitting", "submitted", "failed"] = "reserved"
+    queue_job: FalQueueJob | None = None
+    source_url: str | None = None
+
+
 class PipelineRun(BaseModel):
     id: str = Field(default_factory=lambda: new_id("run"))
     project_id: str
@@ -115,6 +136,14 @@ class PipelineRun(BaseModel):
     scenes: list[Scene] = Field(default_factory=list)
     artifacts: list[Artifact] = Field(default_factory=list)
     error: str | None = None
+    season_id: str | None = None
+    generated_seconds: int = 0
+    plan_ready: bool = False
+    approved: bool = False
+    active_shot_id: str | None = None
+    media_phase: str | None = None
+    manual_video_seconds: int = 0
+    fal_clip_attempts: list[FalClipAttempt] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -126,4 +155,4 @@ class CreateRunRequest(BaseModel):
 
 
 class VoiceAssignment(BaseModel):
-    voice_id: str = Field(min_length=1)
+    voice_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")

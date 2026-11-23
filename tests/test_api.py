@@ -4,7 +4,7 @@ from content_creator.api import app
 
 
 def test_dashboard_and_diagnostics() -> None:
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     page = client.get("/")
     assert page.status_code == 200
     assert "AI Content Studio" in page.text
@@ -14,5 +14,5 @@ def test_dashboard_and_diagnostics() -> None:
 
 
 def test_missing_run_is_404() -> None:
-    response = TestClient(app).get("/runs/not-found")
+    response = TestClient(app, base_url="http://127.0.0.1").get("/runs/not-found")
     assert response.status_code == 404

@@ -1,8 +1,0 @@
-{
-  "provider": "mock-video",
-  "prompt": "Cinematic story scene: Сыпыргайша остановилась у двери заброшенной обсерватории.",
-  "duration_seconds": 5,
-  "attempt": 1,
-  "characters": [],
-  "reference": "data\\assets\\run_df7a6a26a2cb\\concept_lore_5ef6cb3de18b.json"
-}

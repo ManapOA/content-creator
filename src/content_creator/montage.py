@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import math
+import re
+import subprocess
+import wave
+from pathlib import Path
+
+from .models import Artifact, Scene
+
+
+def ffmpeg(binary: str, *arguments: str) -> None:
+    result = subprocess.run(
+        [binary, "-hide_banner", "-loglevel", "error", "-y", *arguments],
+        capture_output=True, text=True, timeout=600, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError("FFmpeg: " + result.stderr[-1200:])
+
+
+def srt_time(seconds: float) -> str:
+    millis = round(seconds * 1000)
+    minutes, millis = divmod(millis, 60_000)
+    hours, minutes = divmod(minutes, 60)
+    whole, millis = divmod(millis, 1000)
+    return f"{hours:02}:{minutes:02}:{whole:02},{millis:03}"
+
+
+def concat_list(path: Path, files: list[Path]) -> str:
+    # All paths are generated names in the same run directory.
+    path.write_text("".join(f"file '{file.name}'\n" for file in files), encoding="utf-8")
+    return str(path)
+
+
+def render_episode(binary: str, directory: Path, scenes: list[Scene],
+                   artifacts: list[Artifact], ratio: str, clip_seconds: int,
+                   output_name: str = "final_video.mp4") -> Artifact:
+    clips = {a.scene_id: a for a in artifacts
+             if a.kind == "video_clip" and a.metadata.get("qc") == "accepted"}
+    width, height = map(int, ratio.split(":"))
+    shot_files, entries = [], []
+    offset = 0.0
+    for index, scene in enumerate(scenes):
+        clip = clips.get(scene.id)
+        if clip is None:
+            raise RuntimeError(f"Missing accepted clip for shot {scene.id}")
+        lines = [a for a in artifacts if a.kind == "dialogue_audio" and a.scene_id == scene.id]
+        wavs = []
+        elapsed = 0.0
+        for line_index, line in enumerate(lines):
+            wav = directory / f"shot_{index}_line_{line_index}.wav"
+            ffmpeg(binary, "-i", line.path, "-ar", "48000", "-ac", "2", str(wav))
+            with wave.open(str(wav)) as audio:
+                duration = audio.getnframes() / audio.getframerate()
+            caption = " ".join(str(line.metadata.get("text", "")).split())
+            if caption:
+                speaker = line.metadata.get("character")
+                label = f"{speaker}: {caption}" if speaker else caption
+                entries.append(
+                    f"{len(entries) + 1}\n{srt_time(offset + elapsed)} --> "
+                    f"{srt_time(offset + elapsed + duration)}\n{label}\n\n"
+                )
+            elapsed += duration
+            wavs.append(wav)
+
+        length = math.ceil(max(clip_seconds, elapsed) * 24) / 24
+        shot = directory / f"edited_shot_{index}.mp4"
+        audio_probe = subprocess.run(
+            [binary, "-hide_banner", "-i", clip.path],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        native_audio = bool(re.search(r"Stream .*Audio:", audio_probe.stderr))
+        args = ["-i", clip.path]
+        if wavs:
+            args += ["-f", "concat", "-safe", "0", "-i",
+                     concat_list(directory / f"shot_{index}_audio.txt", wavs)]
+            if native_audio:
+                args += ["-filter_complex",
+                         "[0:a]volume=0.18[bed];[1:a][bed]amix=inputs=2:normalize=0,apad[mix]",
+                         "-map", "[mix]"]
+            else:
+                args += ["-map", "1:a:0", "-af", "apad"]
+        elif native_audio:
+            args += ["-map", "0:a:0", "-af", "apad"]
+        else:
+            args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "1:a:0"]
+
+        filters = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,"
+            f"tpad=stop_mode=clone:stop_duration={length}"
+        )
+        ffmpeg(
+            binary, *args, "-map", "0:v:0", "-vf", filters, "-t", str(length),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(shot),
+        )
+        shot_files.append(shot)
+        offset += length
+
+    output = directory / output_name
+    temporary = directory / f"{output.stem}.partial.mp4"
+    subtitle_stem = "subtitles" if output_name == "final_video.mp4" else f"{output.stem}.subtitles"
+    subtitle_names = {}
+    args = ["-f", "concat", "-safe", "0", "-i",
+            concat_list(directory / "episode.concat.txt", shot_files)]
+    if entries:
+        subtitles = directory / f"{subtitle_stem}.srt"
+        web_subtitles = directory / f"{subtitle_stem}.vtt"
+        subtitle_names = {"subtitles": subtitles.name, "web_subtitles": web_subtitles.name}
+        subtitles.write_text("".join(entries), encoding="utf-8")
+        webvtt = re.sub(r"(?<=\d),(?=\d{3}(?: --> |\n))", ".", "".join(entries))
+        web_subtitles.write_text("WEBVTT\n\n" + webvtt, encoding="utf-8")
+        args += ["-i", str(subtitles), "-map", "0", "-map", "1:s:0", "-c:s", "mov_text"]
+    ffmpeg(binary, *args, "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart", str(temporary))
+    temporary.replace(output)
+    return Artifact(kind="final_video", path=str(output), metadata={
+        "clips": len(shot_files), "duration_seconds": offset,
+        "subtitles": subtitle_names.get("subtitles"),
+        "web_subtitles": subtitle_names.get("web_subtitles"),
+    })
+

@@ -28,6 +28,9 @@ class Repository:
                     stage TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS ix_runs_project ON runs(project_id);
+                CREATE TABLE IF NOT EXISTS seasons (
+                    id TEXT PRIMARY KEY, payload TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS lore (
                     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL,
                     kind TEXT NOT NULL, payload TEXT NOT NULL,
@@ -88,3 +91,40 @@ class Repository:
         entity = LoreEntity.model_validate_json(row["payload"])
         entity.voice_id = voice_id
         return self.upsert_lore(entity)
+
+    def save_season(self, season_id: str, payload: str) -> None:
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO seasons VALUES (?, ?) ON CONFLICT(id) "
+                "DO UPDATE SET payload=excluded.payload", (season_id, payload),
+            )
+
+    def get_season(self, season_id: str) -> str | None:
+        with self._connect() as con:
+            row = con.execute("SELECT payload FROM seasons WHERE id=?", (season_id,)).fetchone()
+        return row["payload"] if row else None
+
+    def list_seasons(self) -> list[str]:
+        with self._connect() as con:
+            return [row["payload"] for row in con.execute("SELECT payload FROM seasons ORDER BY rowid DESC")]
+
+    def studio_versions(self) -> list[tuple]:
+        """Return small version coordinates without loading source text or scene payloads."""
+        with self._connect() as con:
+            rows = con.execute(
+                """
+                SELECT s.id, json_extract(s.payload, '$.status') AS status,
+                       json_extract(s.payload, '$.error') AS error, shots.key AS episode_number,
+                       shots.value AS run_id, r.updated_at
+                  FROM seasons AS s
+                  LEFT JOIN json_each(s.payload, '$.episode_ids') AS shots
+                  LEFT JOIN runs AS r ON r.id = shots.value
+                 ORDER BY s.rowid DESC, shots.key
+                """
+            ).fetchall()
+        grouped: dict[str, list] = {}
+        for row in rows:
+            values = grouped.setdefault(row["id"], [row["status"], row["error"]])
+            if row["run_id"]:
+                values.append((row["run_id"], row["updated_at"]))
+        return [(key, *version) for key, version in grouped.items()]

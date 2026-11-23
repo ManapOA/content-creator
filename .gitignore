@@ -1,10 +1,20 @@
+# Local configuration and credentials
 .env
+.env.*
+!.env.example
+
+# Local studio state and generated media
+/data/
+
+# Python environments, caches, and build outputs
 .venv/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 *.py[cod]
-data/
+.coverage
+.coverage.*
+htmlcov/
 dist/
 build/
-
