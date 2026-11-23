@@ -149,9 +149,9 @@ class PipelineRun(BaseModel):
 
 
 class CreateRunRequest(BaseModel):
-    project_id: str = "default"
-    title: str
-    source_text: str = Field(min_length=1)
+    project_id: str = Field(default="default", min_length=1, max_length=120)
+    title: str = Field(min_length=1, max_length=200)
+    source_text: str = Field(min_length=1, max_length=120_000)
 
 
 class VoiceAssignment(BaseModel):

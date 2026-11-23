@@ -31,7 +31,8 @@ video{display:block;width:100%;max-height:72vh;background:#000;margin:12px 0}
 <label>Название<input name="title" required></label>
 <label>Количество серий<input name="episode_count" type="number" min="1" max="12" value="3" required></label>
 <label>Загрузить текст из файла<input type="file" id="source-file" accept=".txt,text/plain"></label>
-<label>Исходный текст<textarea name="source_text" required></textarea></label>
+<label>Исходный текст<textarea name="source_text" maxlength="120000" required></textarea></label>
+<p>Чтобы задать границы серий, поставьте --- на отдельной строке между ними.</p>
 <button>Спланировать сезон</button>
 </form>
 <p id="error" role="alert"></p></section>
@@ -78,11 +79,11 @@ async function request(path, options) {
   if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Ошибка запроса');
   return body;
 }
-async function submit(path, data) {
+async function submit(path, data, method = 'POST') {
   busy = true;
   error.textContent = '';
   try {
-    await request(path, {method:'POST', headers:{'Content-Type':'application/json'},
+    await request(path, {method, headers:{'Content-Type':'application/json'},
                          body:data === undefined ? undefined : JSON.stringify(data)});
     return true;
   } catch (failure) {
@@ -188,6 +189,36 @@ function reviewShot(parent, season, run, shot, demo, state) {
   const current = takes.find(a => a.metadata.qc === 'accepted');
   if (current && !demo) playButton(block, run, current, 'Смотреть план');
   const path = 'episodes/' + run.id + '/shots/' + shot.id;
+  if (season.status === 'planned' && !state.busy) {
+    const editor = add(block, 'details', '');
+    editor.id = 'edit-' + shot.id;
+    add(editor, 'summary', 'Редактировать план');
+    const form = add(editor, 'form', '');
+    const fields = {
+      narration: ['Текст рассказчика', shot.narration || ''],
+      visual_prompt: ['Действие и ключевой кадр', shot.visual_prompt],
+      end_frame: ['Финальный кадр', shot.end_frame || ''],
+      dialogue_text: ['Реплики (Имя: текст)', shot.dialogue.map(
+        line => line.character + ': ' + line.text).join(String.fromCharCode(10))]
+    };
+    for (const [name, [label, value]] of Object.entries(fields)) {
+      const input = add(add(form, 'label', label), 'textarea', '');
+      input.name = name;
+      const key = shot.id + ':' + name;
+      input.value = drafts.get(key) ?? value;
+      input.oninput = () => drafts.set(key, input.value);
+    }
+    add(form, 'button', 'Сохранить план');
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (await submit('/seasons/' + season.id + '/' + path,
+                       Object.fromEntries(new FormData(form)), 'PATCH')) {
+        for (const name of Object.keys(fields)) drafts.delete(shot.id + ':' + name);
+        editor.open = false;
+        await refresh();
+      }
+    };
+  }
   const canReview = ['completed','render_failed'].includes(season.status)
     && !run.approved && !state.busy && run.status === 'completed';
   const pending = run.pending_manual_shots.includes(shot.id);
@@ -286,6 +317,23 @@ async function refresh() {
         const phase = phases[run.media_phase] || stages[run.stage] || run.stage;
         add(episode, 'summary', (index + 1) + '. ' + run.title + ' · ' + phase);
         if (run.error) add(episode, 'p', run.error).className = 'error';
+        for (const job of run.uncertain_fal_jobs || []) {
+          const row = add(episode, 'div', '');
+          add(row, 'p', 'Проверьте историю fal: ' + job.label);
+          const field = add(add(row, 'label', 'ID запроса fal'), 'input', '');
+          const attach = add(row, 'button', 'Привязать запрос');
+          const reset = add(row, 'button', 'В fal нет запроса — разрешить повтор');
+          async function reconcile(requestId) {
+            const endpoint = '/seasons/' + season.id + '/episodes/' + run.id + '/fal/reconcile';
+            if (await submit(endpoint, {job_id:job.id, request_id:requestId})) {
+              field.blur();
+              await refresh();
+            }
+          }
+          attach.disabled = reset.disabled = state.busy;
+          attach.onclick = () => { if (field.value.trim()) reconcile(field.value.trim()); };
+          reset.onclick = () => reconcile(null);
+        }
         if (run.active_shot_id) {
           const active = run.scenes.find(shot => shot.id === run.active_shot_id);
           if (active) add(episode, 'p', phase + ' · план ' + active.ordinal + '. ' + active.title);
@@ -298,6 +346,11 @@ async function refresh() {
         add(episode, 'p', season.outline[index].purpose);
         const animatic = run.artifacts.find(item => item.kind === 'animatic');
         const final = run.artifacts.find(item => item.kind === 'final_video');
+        for (const warning of (final || animatic)?.metadata.dialogue_overruns || []) {
+          const shot = run.scenes.find(item => item.id === warning.scene_id);
+          if (shot) add(episode, 'p', 'План ' + shot.ordinal + ': реплики ' +
+            warning.speech_seconds + ' с при видео ' + warning.clip_seconds + ' с.').className = 'error';
+        }
         if (animatic && !demo) playButton(episode, run, animatic, 'Смотреть аниматик');
         if (final) {
           if (!demo) playButton(episode, run, final, 'Смотреть эпизод');

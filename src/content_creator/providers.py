@@ -126,7 +126,7 @@ class LiveMediaProvider:
 
     def concept_art(self, run_id: str, entity: LoreEntity) -> Artifact:
         prompt = f"Character or location reference, plain background. {entity.visual_anchor}"
-        url, task_id = self.generate_image(prompt, [])
+        url, task_id = self.tracked_image(run_id, f"concept_{entity.id}", prompt, [])
         path = self.assets.download(run_id, url, f"concept_{entity.id}.png")
         return Artifact(kind="concept_art", path=path,
                         metadata={"lore_id": entity.id, "source_url": url, "task_id": task_id})
@@ -159,13 +159,41 @@ class LiveMediaProvider:
                       and Path(path).suffix.lower() in {".png", ".jpeg", ".jpg", ".webp"}][:3]
         prompt = scene.end_frame if ending else scene.visual_prompt
         prompt = f"Single film frame. {scene.camera}. {scene.continuity}. {prompt}"
-        url, task_id = self.generate_image(prompt, references)
         kind = "shot_end" if ending else "shot_frame"
+        url, task_id = self.tracked_image(run_id, f"{kind}_{scene.id}", prompt, references)
         path = self.assets.download(run_id, url, f"{kind}_{scene.id}.png")
         return Artifact(kind=kind, path=path, scene_id=scene.id,
                         metadata={"task_id": task_id, "references": [name for name, _ in references]})
 
-    def generate_image(self, prompt: str, references: list[tuple[str, str]]) -> tuple[str, str]:
+    def tracked_image(self, run_id: str, name: str, prompt: str,
+                      references: list[tuple[str, str]]) -> tuple[str, str]:
+        if self.settings.image_provider != "fal":
+            return self.generate_image(prompt, references)
+        journal = self.assets.directory(run_id) / f".{name}.fal.json"
+        record = (FalClipAttempt.model_validate_json(journal.read_text(encoding="utf-8"))
+                  if journal.exists() else FalClipAttempt(
+                      scene_id=name, attempt=1, manual=False, seconds=0,
+                      resolution=self.settings.video_ratio, visual_prompt=prompt,
+                  ))
+
+        def checkpoint() -> None:
+            scratch = journal.with_suffix(".tmp")
+            scratch.write_text(record.model_dump_json(), encoding="utf-8")
+            scratch.replace(journal)
+
+        if record.source_url and record.queue_job:
+            return record.source_url, record.queue_job.request_id
+        try:
+            return self.generate_image(record.visual_prompt, references,
+                                       attempt=record, checkpoint=checkpoint)
+        except FalTaskFailed:
+            # The provider confirmed failure. A new operator request can start a fresh task.
+            journal.unlink(missing_ok=True)
+            raise
+
+    def generate_image(self, prompt: str, references: list[tuple[str, str]], *,
+                       attempt: FalClipAttempt | None = None,
+                       checkpoint: Callable[[], None] | None = None) -> tuple[str, str]:
         if self.settings.image_provider == "fal":
             width, height = map(int, self.settings.video_ratio.split(":"))
             payload = {"prompt": prompt, "image_size": {"width": width, "height": height},
@@ -177,7 +205,14 @@ class LiveMediaProvider:
                                      for index, (name, _) in enumerate(references, 1))
                 payload.update(prompt=f"{guidance}. {prompt}",
                                image_urls=[self.image_uri(path) for _, path in references])
-            result, task_id = self.fal_request(f"minimax/h3-image/{endpoint}", payload)
+            if attempt is None:
+                result, task_id = self.fal_request(f"minimax/h3-image/{endpoint}", payload)
+            else:
+                result, task_id = self.fal_request(
+                    f"minimax/h3-image/{endpoint}", payload, attempt=attempt, checkpoint=checkpoint,
+                )
+                attempt.source_url = result["images"][0]["url"]
+                checkpoint()
             return result["images"][0]["url"], task_id
 
         images = [{"tag": f"ref{index}", "uri": self.image_uri(path)}
@@ -329,7 +364,7 @@ class LiveMediaProvider:
         target = directory / "animatic.mp4"
         Path(output.path).replace(target)
         subtitles = output.metadata.get("web_subtitles")
-        metadata = {}
+        metadata = {"dialogue_overruns": output.metadata.get("dialogue_overruns", [])}
         if subtitles:
             name = "animatic.vtt"
             (previews / subtitles).replace(directory / name)

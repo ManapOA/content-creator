@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field, field_validator
 
-from .models import Artifact, PipelineRun, RunStatus, new_id
+from .errors import public_pipeline_error
+from .models import Artifact, DialogueLine, PipelineRun, RunStatus, new_id
 
 if TYPE_CHECKING:
     from .orchestrator import PipelineOrchestrator
@@ -28,10 +29,18 @@ class RegenerateShotRequest(BaseModel):
     note: str = Field(default="", max_length=700)
 
 
+class EditShotRequest(BaseModel):
+    narration: str = Field(max_length=5000)
+    visual_prompt: str = Field(min_length=1, max_length=4000)
+    end_frame: str = Field(max_length=4000)
+    dialogue_text: str = Field(max_length=5000)
+
+
 class EpisodeOutline(BaseModel):
     title: str
     purpose: str
     closing_state: str
+    last_source_block: int | None = None
 
 
 class SeasonOutline(BaseModel):
@@ -47,11 +56,17 @@ class Season(BaseModel):
     status: str = "pending"
     bible: str = ""
     outline: list[EpisodeOutline] = Field(default_factory=list)
+    planned_sources: list[str] = Field(default_factory=list)
     episode_ids: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
 def episode_sources(text: str, count: int) -> list[str]:
+    if re.search(r"(?m)^---\s*$", text):
+        parts = [part.strip() for part in re.split(r"(?m)^---[ \t]*$", text)]
+        if len(parts) != count or not all(parts):
+            raise ValueError("Separate the requested number of nonempty episodes with lines containing ---")
+        return parts
     chapter_parts = re.split(r"(?im)^(?=(?:глава|chapter|часть|part)\s+\S)", text)
     chapter_parts = [part.strip() for part in chapter_parts if part.strip()]
     if len(chapter_parts) == count:
@@ -93,10 +108,17 @@ class SeasonPipeline:
         season.status, season.error = "planning", None
         self.save(season)
         try:
-            sources = episode_sources(season.source_text, season.episode_count)
+            sources = season.planned_sources or episode_sources(season.source_text, season.episode_count)
             ai = self.pipeline.archivist.ai
             if not season.outline:
                 if ai:
+                    blocks = [part.strip() for part in re.split(r"\n\s*\n", season.source_text)
+                              if part.strip()]
+                    has_boundaries = re.search(
+                        r"(?im)^(?:---[ \t]*$|(?:глава|chapter|часть|part)\s+\S)",
+                        season.source_text,
+                    )
+                    use_blocks = not has_boundaries and season.episode_count <= len(blocks) <= 200
                     outline = ai.structured(
                         role="Series showrunner",
                         instructions=(
@@ -104,13 +126,28 @@ class SeasonPipeline:
                             "shared canon for characters, places, chronology and visual style. Give "
                             "one outline in source order per supplied episode excerpt, including "
                             "the actual closing state of characters, wardrobe, props and locations. "
-                            "Preserve names and source language. Do not invent events."
+                            "Preserve names and source language. Do not invent events. "
+                            "If source_blocks is provided, use their numbered order to choose "
+                            "dramatic episode endings. Return each last_source_block as its 1-based "
+                            "index, strictly increasing and ending at the final supplied block. "
+                            "If episode_sources is provided instead, keep those exact divisions."
                         ),
-                        payload={"title": season.title, "episode_sources": sources},
+                        payload={
+                            "title": season.title, "episode_count": season.episode_count,
+                            **({"source_blocks": dict(enumerate(blocks, 1))} if use_blocks
+                               else {"episode_sources": sources}),
+                        },
                         output_type=SeasonOutline,
                     )
                     if len(outline.episodes) != len(sources):
                         raise ValueError("Season plan must contain one outline for each source excerpt")
+                    if use_blocks:
+                        ends = [entry.last_source_block for entry in outline.episodes]
+                        if (any(end is None or not 1 <= end <= len(blocks) for end in ends)
+                                or ends != sorted(set(ends)) or ends[-1] != len(blocks)):
+                            raise ValueError("Invalid episode boundaries. Use explicit --- separators.")
+                        sources = ["\n\n".join(blocks[start:end])
+                                   for start, end in zip([0, *ends[:-1]], ends, strict=True)]
                     season.bible, season.outline = outline.bible, outline.episodes
                 else:
                     season.outline = [
@@ -118,6 +155,7 @@ class SeasonPipeline:
                                        closing_state=source[-240:])
                         for index, source in enumerate(sources, 1)
                     ]
+                season.planned_sources = sources
                 season.episode_ids = [new_id("run") for _ in sources]
                 self.save(season)
 
@@ -139,10 +177,39 @@ class SeasonPipeline:
                     })
             season.status = "planned"
         except Exception as error:
-            season.status, season.error = "plan_failed", str(error)
+            season.status, season.error = "plan_failed", public_pipeline_error(error)
             self.save(season)
             raise
         return self.save(season)
+
+    def edit_shot(self, season_id: str, run_id: str, shot_id: str,
+                  edit: EditShotRequest) -> PipelineRun:
+        season = self.get(season_id)
+        run = self.repository.get_run(run_id)
+        if season is None or run_id not in season.episode_ids or run is None:
+            raise KeyError(run_id)
+        if season.status != "planned":
+            raise ValueError("Редактировать планы можно до подготовки аниматика или видео")
+        shot = next((shot for shot in run.scenes if shot.id == shot_id), None)
+        if shot is None:
+            raise KeyError(shot_id)
+        narration, visual, ending = (edit.narration.strip(), edit.visual_prompt.strip(),
+                                     edit.end_frame.strip())
+        if not visual:
+            raise ValueError("Описание кадра обязательно")
+        if shot is run.scenes[-1] and shot.end_frame and not ending:
+            raise ValueError("Сохраните описание финального кадра")
+        dialogue = []
+        for line in filter(str.strip, edit.dialogue_text.splitlines()):
+            speaker, _, speech = line.partition(":")
+            if not speaker.strip() or not speech.strip():
+                raise ValueError("Запишите реплики в формате «Имя: текст»")
+            if speaker.strip() not in shot.characters:
+                raise ValueError("Используйте имя персонажа из этого плана")
+            dialogue.append(DialogueLine(character=speaker.strip(), text=speech.strip()))
+        shot.narration, shot.visual_prompt, shot.end_frame = narration, visual, ending
+        shot.dialogue = dialogue
+        return self.repository.save_run(run)
 
     def preview(self, season_id: str) -> Season:
         season = self.get(season_id)
@@ -161,7 +228,7 @@ class SeasonPipeline:
                 self.pipeline.preview_run(self.repository.get_run(run_id))
             season.status = "preview_ready"
         except Exception as error:
-            season.status, season.error = "preview_failed", str(error)
+            season.status, season.error = "preview_failed", public_pipeline_error(error)
             self.save(season)
             raise
         return self.save(season)
@@ -183,7 +250,7 @@ class SeasonPipeline:
                 self.pipeline.execute(run_id)
             season.status = "completed"
         except Exception as error:
-            season.status, season.error = "render_failed", str(error)
+            season.status, season.error = "render_failed", public_pipeline_error(error)
             self.save(season)
             raise
         return self.save(season)
@@ -267,7 +334,7 @@ class SeasonPipeline:
         try:
             yield
         except Exception as error:
-            run.error = str(error)
+            run.error = public_pipeline_error(error)
             raise
         finally:
             run.active_shot_id, run.media_phase = None, None

@@ -7,12 +7,19 @@ from typing import Literal
 
 from fastapi import FastAPI, Form, HTTPException, Request, status
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from pydantic import BaseModel, Field
 
 from .access import studio_access
 from .config import Settings
 from .models import CreateRunRequest, PipelineRun, VoiceAssignment
 from .orchestrator import PipelineOrchestrator
-from .season import CreateSeasonRequest, RegenerateShotRequest, Season, SeasonPipeline
+from .season import (
+    CreateSeasonRequest,
+    EditShotRequest,
+    RegenerateShotRequest,
+    Season,
+    SeasonPipeline,
+)
 from .season_ui import SEASON_HTML
 
 settings = Settings()
@@ -77,6 +84,7 @@ def studio_season(season_id: str) -> dict:
             "id", "title", "stage", "status", "approved", "media_phase",
             "active_shot_id", "scenes", "error", "manual_video_seconds",
         })
+        view["uncertain_fal_jobs"] = orchestrator.uncertain_fal_jobs(run)
         view["pending_manual_shots"] = [
             shot.id for shot in run.scenes
             if orchestrator.pending_manual_attempt(run, shot.id) is not None
@@ -85,12 +93,12 @@ def studio_season(season_id: str) -> dict:
             {"kind": artifact.kind, "path": artifact.path.replace(chr(92), "/").rsplit("/", 1)[-1],
              "scene_id": artifact.scene_id,
              "metadata": {k: v for k, v in artifact.metadata.items()
-                          if k in {"attempt", "qc", "web_subtitles"}}}
+                          if k in {"attempt", "qc", "web_subtitles", "dialogue_overruns"}}}
             for artifact in run.artifacts
             if artifact.kind in {"video_clip", "animatic", "final_video"}
         ]
         runs.append(view)
-    return {"season": season.model_dump(mode="json", exclude={"source_text"}),
+    return {"season": season.model_dump(mode="json", exclude={"source_text", "planned_sources"}),
             "episodes": runs, "busy": busy,
             "manual_budget": settings.max_manual_video_seconds,
             "clip_seconds": settings.video_clip_seconds}
@@ -121,7 +129,8 @@ def create_season(request: CreateSeasonRequest) -> Season:
     return season
 
 
-@app.get("/seasons", response_model=list[Season])
+@app.get("/seasons", response_model=list[Season],
+         response_model_exclude={"__all__": {"source_text", "planned_sources"}})
 def list_seasons() -> list[Season]:
     return [Season.model_validate_json(payload) for payload in orchestrator.repository.list_seasons()]
 
@@ -149,6 +158,42 @@ def advance_season(season_id: str, action: Literal["plan", "preview", "render"])
     operation = {"plan": seasons.plan, "preview": seasons.preview, "render": seasons.render}[action]
     queue_season_job(season_id, operation)
     return season
+
+
+class ReconcileFalRequest(BaseModel):
+    job_id: str = Field(min_length=1, max_length=180)
+    request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,100}$")
+
+
+@app.post("/seasons/{season_id}/episodes/{run_id}/fal/reconcile")
+def reconcile_fal(season_id: str, run_id: str, request: ReconcileFalRequest) -> dict:
+    with season_jobs_lock:
+        if season_id in season_jobs:
+            raise HTTPException(status_code=409, detail="Дождитесь завершения текущей задачи")
+        season = get_season(season_id)
+        if run_id not in season.episode_ids:
+            raise HTTPException(status_code=404, detail="Эпизод не найден")
+        try:
+            orchestrator.reconcile_fal(get_run(run_id), request.job_id, request.request_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Попытка не найдена") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+    return {"status": "saved"}
+
+
+@app.patch("/seasons/{season_id}/episodes/{run_id}/shots/{shot_id}")
+def edit_shot(season_id: str, run_id: str, shot_id: str, edit: EditShotRequest) -> dict:
+    with season_jobs_lock:
+        if season_id in season_jobs:
+            raise HTTPException(status_code=409, detail="Дождитесь завершения текущей задачи")
+        try:
+            run = seasons.edit_shot(season_id, run_id, shot_id, edit)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="План не найден") from error
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+    return {"id": run.id, "updated_at": run.updated_at}
 
 
 @app.post("/seasons/{season_id}/episodes/{run_id}/approve", response_model=PipelineRun)
@@ -235,6 +280,8 @@ def retry_run(run_id: str) -> PipelineRun:
 
 
 def asset_path(run_id: str, filename: str):
+    if filename.startswith(".") or filename.endswith((".tmp", ".part")):
+        raise HTTPException(status_code=404, detail="Asset not found")
     root = settings.asset_dir.resolve()
     directory = (root / run_id).resolve()
     target = (directory / filename).resolve()
@@ -284,7 +331,8 @@ def create_run(request: CreateRunRequest) -> PipelineRun:
     return run
 
 
-@app.get("/runs", response_model=list[PipelineRun])
+@app.get("/runs", response_model=list[PipelineRun],
+         response_model_exclude={"__all__": {"source_text", "fal_clip_attempts"}})
 def list_runs() -> list[PipelineRun]:
     return orchestrator.repository.list_runs()
 

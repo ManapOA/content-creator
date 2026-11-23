@@ -11,7 +11,8 @@ from .agents import (
 )
 from .ai import OpenAIRoleEngine
 from .config import Settings
-from .models import Artifact, FalClipAttempt, PipelineRun, RunStatus, Scene, Stage
+from .errors import public_pipeline_error
+from .models import Artifact, FalClipAttempt, FalQueueJob, PipelineRun, RunStatus, Scene, Stage
 from .providers import FalTaskFailed, LiveMediaProvider, build_media_provider
 from .storage import Repository
 
@@ -100,7 +101,7 @@ class PipelineOrchestrator:
             return self.repository.save_run(run)
         except Exception as exc:
             run.status = RunStatus.FAILED
-            run.error = f"{type(exc).__name__}: {exc}"
+            run.error = public_pipeline_error(exc)
             self.repository.save_run(run)
             raise
 
@@ -172,6 +173,55 @@ class PipelineOrchestrator:
         return next((a.attempt for a in reversed(run.fal_clip_attempts)
                      if a.manual and a.scene_id == shot_id and a.state != "failed"
                      and a.attempt not in processed), None)
+
+    def uncertain_fal_jobs(self, run: PipelineRun) -> list[dict]:
+        jobs = [{"id": f"video:{a.scene_id}:{a.attempt}", "label": f"Клип {a.scene_id}"}
+                for a in run.fal_clip_attempts if a.state == "submitting"]
+        directory = self.settings.asset_dir / run.id
+        for journal in sorted(directory.glob(".*.fal.json")):
+            record = FalClipAttempt.model_validate_json(journal.read_text(encoding="utf-8"))
+            if record.state == "submitting":
+                jobs.append({"id": f"image:{record.scene_id}", "label": record.scene_id})
+        return jobs
+
+    def reconcile_fal(self, run: PipelineRun, job_id: str, request_id: str | None) -> None:
+        try:
+            if job_id.startswith("video:"):
+                _, scene_id, attempt = job_id.split(":")
+                record = next(a for a in run.fal_clip_attempts
+                              if a.scene_id == scene_id and a.attempt == int(attempt))
+                journal = None
+                endpoint = "minimax/h3-max"
+            else:
+                name = job_id.removeprefix("image:")
+                journal = next(p for p in (self.settings.asset_dir / run.id).glob(".*.fal.json")
+                               if p.name == f".{name}.fal.json")
+                record = FalClipAttempt.model_validate_json(journal.read_text(encoding="utf-8"))
+                endpoint = "minimax/h3-image"
+        except (StopIteration, ValueError) as error:
+            raise KeyError(job_id) from error
+        if record.state != "submitting":
+            raise ValueError("Эта попытка уже обработана")
+        if request_id:
+            url = f"https://queue.fal.run/{endpoint}/requests/{request_id}"
+            record.queue_job = FalQueueJob(
+                request_id=request_id, response_url=url, status_url=f"{url}/status",
+            )
+            record.state = "submitted"
+        else:
+            if journal is None:
+                field = "manual_video_seconds" if record.manual else "generated_seconds"
+                limit = (self.settings.max_manual_video_seconds if record.manual
+                         else self.settings.max_video_seconds)
+                # Reuse the original reservation only after the operator confirms that no job exists.
+                if getattr(run, field) > limit:
+                    raise ValueError("Лимит видео уже исчерпан")
+            record.state = "reserved"
+        if journal is not None:
+            scratch = journal.with_suffix(".tmp")
+            scratch.write_text(record.model_dump_json(), encoding="utf-8")
+            scratch.replace(journal)
+        self.repository.save_run(run)
 
     def next_manual_attempt(self, run: PipelineRun, shot_id: str) -> int:
         pending = self.pending_manual_attempt(run, shot_id)

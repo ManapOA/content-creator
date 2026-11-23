@@ -35,8 +35,10 @@ def run(
     item = pipeline.create_run(project, title, source.read_text(encoding="utf-8"))
     typer.echo(f"Started {item.id}")
     result = pipeline.execute(item.id)
-    final = next(a for a in result.artifacts if a.kind == "final_video")
-    typer.echo(f"Completed: {final.path}")
+    final = next((a for a in result.artifacts if a.kind == "final_video"), None)
+    typer.echo(f"Completed: {result.id}")
+    for artifact in [final] if final else result.artifacts:
+        typer.echo(f"{artifact.kind}: {artifact.path}")
 
 
 @app.command("test-minimax")

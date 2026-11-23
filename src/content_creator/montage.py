@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import subprocess
@@ -40,16 +42,25 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
     width, height = map(int, ratio.split(":"))
     shot_files, entries = [], []
     offset = 0.0
+    overruns = []
     for index, scene in enumerate(scenes):
         clip = clips.get(scene.id)
         if clip is None:
             raise RuntimeError(f"Missing accepted clip for shot {scene.id}")
         lines = [a for a in artifacts if a.kind == "dialogue_audio" and a.scene_id == scene.id]
+        files = [Path(a.path) for a in [clip, *lines]]
+        stamps = [(str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns)
+                  for path in files]
+        cache_key = hashlib.sha256(json.dumps([stamps, clip_seconds, ratio]).encode()).hexdigest()[:24]
+        shot = directory / f"edited_shot_{cache_key}.mp4"
         wavs = []
         elapsed = 0.0
         for line_index, line in enumerate(lines):
-            wav = directory / f"shot_{index}_line_{line_index}.wav"
-            ffmpeg(binary, "-i", line.path, "-ar", "48000", "-ac", "2", str(wav))
+            wav = directory / f"speech_{cache_key}_{line_index}.wav"
+            if not wav.is_file():
+                scratch = wav.with_suffix(".partial.wav")
+                ffmpeg(binary, "-i", line.path, "-ar", "48000", "-ac", "2", str(scratch))
+                scratch.replace(wav)
             with wave.open(str(wav)) as audio:
                 duration = audio.getnframes() / audio.getframerate()
             caption = " ".join(str(line.metadata.get("text", "")).split())
@@ -64,7 +75,13 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
             wavs.append(wav)
 
         length = math.ceil(max(clip_seconds, elapsed) * 24) / 24
-        shot = directory / f"edited_shot_{index}.mp4"
+        if elapsed > clip_seconds:
+            overruns.append({"scene_id": scene.id, "speech_seconds": round(elapsed, 2),
+                             "clip_seconds": clip_seconds})
+        if shot.is_file():
+            shot_files.append(shot)
+            offset += length
+            continue
         audio_probe = subprocess.run(
             [binary, "-hide_banner", "-i", clip.path],
             capture_output=True, text=True, timeout=30, check=False,
@@ -90,11 +107,13 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,"
             f"tpad=stop_mode=clone:stop_duration={length}"
         )
+        scratch = shot.with_suffix(".partial.mp4")
         ffmpeg(
             binary, *args, "-map", "0:v:0", "-vf", filters, "-t", str(length),
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
-            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(shot),
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(scratch),
         )
+        scratch.replace(shot)
         shot_files.append(shot)
         offset += length
 
@@ -115,7 +134,7 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
     ffmpeg(binary, *args, "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart", str(temporary))
     temporary.replace(output)
     return Artifact(kind="final_video", path=str(output), metadata={
-        "clips": len(shot_files), "duration_seconds": offset,
+        "clips": len(shot_files), "duration_seconds": offset, "dialogue_overruns": overruns,
         "subtitles": subtitle_names.get("subtitles"),
         "web_subtitles": subtitle_names.get("web_subtitles"),
     })
