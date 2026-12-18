@@ -3,12 +3,16 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from . import prompts
 from .ai import OpenAIRoleEngine
+from .config import SPEECH_MODEL
 from .models import (
     Artifact,
     DialogueLine,
     FocusReview,
+    LoreCandidate,
     LoreEntity,
     LoreResult,
     QualityIssue,
@@ -39,7 +43,8 @@ class ArchivistAgent:
 
         if self.ai:
             instructions = prompts.EPISODE_ARCHIVIST if context else prompts.ARCHIVIST
-            payload = {**series, "source_text": text, "target_scene_seconds": self.target_seconds,
+            payload = {**series, "source_text": text,
+                       "target_scene_seconds": series.get("clip_seconds", self.target_seconds),
                        "maximum_scenes": limit}
             role = "Агент 1 — мастер-архивариус"
             for draft in range(2):
@@ -57,10 +62,10 @@ class ArchivistAgent:
                         scene.model_copy(update={"ordinal": index, "id": new_id("scene")})
                         for index, scene in enumerate(result.scenes, 1)
                     ]
-                if draft == 0:
-                    instructions += prompts.REPAIR_STORYBOARD
-                    payload = {**payload, "validation_error": problem}
-            raise ValueError(f"Storyboard failed after one correction: {problem}")
+                if draft:
+                    raise ValueError(f"Storyboard failed after one correction: {problem}")
+                instructions += prompts.REPAIR_STORYBOARD
+                payload = {**payload, "validation_error": problem}
 
         blocks = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
         if len(blocks) > limit:
@@ -125,21 +130,26 @@ class LorekeeperAgent:
         elif self.ai:
             candidates = self.ai.structured(
                 role="Агент 3 — хранитель лора", instructions=prompts.LOREKEEPER,
-                payload={"existing_lore": [x.model_dump() for x in existing_items],
+                payload={"existing_lore": [x.model_dump(include={
+                    "name", "kind", "description", "visual_anchor",
+                }) for x in existing_items],
                          "scenes": [x.model_dump() for x in scene_list]}, output_type=LoreResult,
             ).entities
         else:
             names = sorted({name for scene in scene_list for name in scene.characters})
-            candidates = [type("Candidate", (), {"name": name, "kind": "character",
-                "description": f"Персонаж {name}; описание требует уточнения моделью анализа.",
-                "visual_anchor": f"character sheet, consistent face, {name}, neutral background"})
+            candidates = [LoreCandidate(
+                name=name, kind="character",
+                description=f"Персонаж {name}; описание требует уточнения моделью анализа.",
+                visual_anchor=f"character sheet, consistent face, {name}, neutral background")
                 for name in names]
         for candidate in candidates:
             entity = existing.get((candidate.name, candidate.kind)) or LoreEntity(
                 project_id=project_id,
                 name=candidate.name, kind=candidate.kind, description=candidate.description,
                 visual_anchor=candidate.visual_anchor,
-                voice_id=f"mock-{re.sub(r'[^a-zа-я0-9]+', '-', candidate.name.lower())}",
+                voice_id=None if self.ai else (
+                    f"mock-{re.sub(r'[^a-zа-я0-9]+', '-', candidate.name.lower())}"
+                ),
             )
             entity = self.repository.upsert_lore(entity)
             if create_art and not any(
@@ -152,7 +162,17 @@ class LorekeeperAgent:
         return artifacts
 
 
-class EpisodeFocusReview(FocusReview):
+class ShotReview(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    hook: str
+    sound_prompt: str
+
+
+class EpisodeFocusReview(BaseModel):
+    score: int = Field(ge=1, le=10)
+    verdict: str
+    revised_scenes: list[ShotReview]
     closing_state_preserved: bool
 
 
@@ -169,19 +189,22 @@ class FocusGroupAgent:
                          "series_context": context},
                 output_type=EpisodeFocusReview if context else FocusReview,
             )
-            if (context and context.get("closing_state") and isinstance(review, EpisodeFocusReview)
-                    and not review.closing_state_preserved):
-                raise ValueError(f"Storyboard review found a closing-state mismatch: {review.verdict}")
-            revised = review.revised_scenes
-            if [scene.id for scene in revised] != [scene.id for scene in scenes]:
-                return scenes
-            if context:
+            if isinstance(review, EpisodeFocusReview):
+                if context and context.get("closing_state") and not review.closing_state_preserved:
+                    raise ValueError(
+                        f"Storyboard review found a closing-state mismatch: {review.verdict}"
+                    )
+                if [s.id for s in review.revised_scenes] != [s.id for s in scenes]:
+                    return scenes
                 return [
                     original.model_copy(update={"hook": update.hook.strip() or original.hook,
                                                 "sound_prompt": update.sound_prompt.strip()
                                                 or original.sound_prompt})
-                    for original, update in zip(scenes, revised, strict=True)
+                    for original, update in zip(scenes, review.revised_scenes, strict=True)
                 ]
+            revised = review.revised_scenes
+            if [scene.id for scene in revised] != [scene.id for scene in scenes]:
+                return scenes
             if any(not scene.visual_prompt.strip() for scene in revised):
                 return scenes
             return revised
@@ -190,7 +213,6 @@ class FocusGroupAgent:
         for scene in scenes:
             # Cheap guardrail before expensive media generation.
             if scene.duration_seconds > 75 and not scene.dialogue:
-                scene.narration = scene.narration[:1200]
                 scene.visual_prompt += ", dynamic camera movement, clear visual beat every 4 seconds"
                 scene.duration_seconds = 70
                 scene.revision += 1
@@ -207,8 +229,13 @@ class AudioAgent:
     def generate(self, run_id: str, project_id: str, scenes: list[Scene],
                  existing: list[Artifact] | None = None) -> Iterator[Artifact]:
         lore = {e.name: e for e in self.repository.get_lore(project_id)}
-        saved = {(a.scene_id, a.metadata.get("line_index")) for a in existing or []
-                 if a.kind == "dialogue_audio"}
+        recordings = [a for a in existing or [] if a.kind == "dialogue_audio"]
+        saved = {(a.scene_id, a.metadata.get("line_index")) for a in recordings}
+        reusable = {
+            (a.scene_id, a.metadata.get("character"), a.metadata.get("text"),
+             a.metadata.get("voice_id")): a
+            for a in recordings if a.metadata.get("model", SPEECH_MODEL) == SPEECH_MODEL
+        }
         for scene in scenes:
             lines = [(line.character, line.text) for line in scene.dialogue]
             if scene.narration:
@@ -220,18 +247,16 @@ class AudioAgent:
                 voice_id = voice.voice_id if voice and voice.voice_id else self.narrator_voice_id
                 if voice_id.startswith("mock-"):
                     voice_id = self.narrator_voice_id
-                audio = self.media.speech(run_id, scene, character, text, voice_id)
+                key = (scene.id, character, text, voice_id)
+                if previous := reusable.get(key):
+                    audio = previous.model_copy(update={
+                        "metadata": {**previous.metadata, "reused": True, "character_cost": "0"},
+                    })
+                else:
+                    audio = self.media.speech(run_id, scene, character, text, voice_id)
+                    reusable[key] = audio
                 audio.metadata["line_index"] = index
                 yield audio
-
-
-class DirectorAgent:
-    def __init__(self, media: MockMediaProvider | LiveMediaProvider):
-        self.media = media
-
-    def generate(self, run_id: str, scene: Scene, attempt: int, reference: str | None = None,
-                 end_reference: str | None = None) -> Artifact:
-        return self.media.video_clip(run_id, scene, attempt, reference, end_reference)
 
 
 class QualityAgent:

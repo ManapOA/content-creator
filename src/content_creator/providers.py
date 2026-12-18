@@ -11,13 +11,19 @@ from pathlib import Path
 
 import httpx
 
-from .config import Settings
+from . import usage
+from .config import SPEECH_MODEL, Settings
 from .models import Artifact, FalClipAttempt, FalQueueJob, LoreEntity, Scene
 from .montage import ffmpeg, render_episode
 
 
 class FalTaskFailed(RuntimeError):
     """The queue has confirmed a terminal failure."""
+
+
+def speech_filename(scene: Scene, model: str, voice: str, character: str, text: str) -> str:
+    identity = json.dumps([model, voice, character, text]).encode()
+    return f"audio_{scene.id}_{hashlib.sha256(identity).hexdigest()[:20]}"
 
 
 class AssetStore:
@@ -65,12 +71,10 @@ class MockMediaProvider:
         return Artifact(kind="concept_art", path=path, metadata={"lore_id": entity.id})
 
     def speech(self, run_id: str, scene: Scene, character: str, text: str, voice_id: str) -> Artifact:
-        digest = hashlib.sha1(f"{character}:{text}".encode()).hexdigest()[:10]
-        path = self.assets.json(run_id, f"audio_{scene.id}_{digest}.json", {
-            "provider": "mock-audio", "character": character, "voice_id": voice_id, "text": text,
-        })
-        return Artifact(kind="dialogue_audio", path=path, scene_id=scene.id,
-                        metadata={"character": character, "voice_id": voice_id, "text": text})
+        name = speech_filename(scene, SPEECH_MODEL, voice_id, character, text)
+        metadata = {"character": character, "voice_id": voice_id, "text": text, "model": SPEECH_MODEL}
+        path = self.assets.json(run_id, name + ".json", {"provider": "mock-audio", **metadata})
+        return Artifact(kind="dialogue_audio", path=path, scene_id=scene.id, metadata=metadata)
 
     def shot_frame(self, run_id: str, scene: Scene, references: list[tuple[str, str]],
                    ending: bool = False) -> Artifact:
@@ -109,17 +113,17 @@ class MockMediaProvider:
 
 class LiveMediaProvider:
     def __init__(self, settings: Settings):
-        from runwayml import RunwayML
-
         self.settings = settings
         self.assets = AssetStore(settings.asset_dir)
-        use_runway = settings.enable_video and "runway" in {
-            settings.image_provider, settings.video_provider,
-        }
-        self.runway = RunwayML(api_key=settings.runwayml_api_secret) if use_runway else None
-        self.ffmpeg = settings.resolved_ffmpeg()
-        if settings.enable_video and not self.ffmpeg:
+        self._ffmpeg = settings.resolved_ffmpeg() if settings.enable_video else None
+        if settings.enable_video and not self._ffmpeg:
             raise RuntimeError("FFmpeg is not available")
+
+    @property
+    def ffmpeg(self) -> str:
+        if not self._ffmpeg:
+            raise RuntimeError("Video is disabled")
+        return self._ffmpeg
 
     def reference_available(self, path: str) -> bool:
         return Path(path).is_file() and (self.settings.mode == "mock" or Path(path).suffix != ".json")
@@ -132,18 +136,20 @@ class LiveMediaProvider:
                         metadata={"lore_id": entity.id, "source_url": url, "task_id": task_id})
 
     def speech(self, run_id: str, scene: Scene, character: str, text: str, voice_id: str) -> Artifact:
-        digest = hashlib.sha1(f"{character}:{text}".encode()).hexdigest()[:10]
-        path = self.assets.directory(run_id) / f"audio_{scene.id}_{digest}.mp3"
+        name = speech_filename(scene, SPEECH_MODEL, voice_id, character, text)
+        path = self.assets.directory(run_id) / (name + ".mp3")
+        usage.check_budget(self.settings)
         response = httpx.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             params={"output_format": "mp3_44100_128"},
             headers={"xi-api-key": self.settings.elevenlabs_api_key},
-            json={"text": text, "model_id": self.settings.elevenlabs_model}, timeout=120,
+            json={"text": text, "model_id": SPEECH_MODEL}, timeout=120,
         )
         response.raise_for_status()
+        usage.record_speech(self.settings, len(text))
         path.write_bytes(response.content)
         return Artifact(kind="dialogue_audio", path=str(path), scene_id=scene.id, metadata={
-            "character": character, "voice_id": voice_id, "text": text,
+            "character": character, "voice_id": voice_id, "text": text, "model": SPEECH_MODEL,
             "character_cost": response.headers.get("character-cost"),
         })
 
@@ -167,8 +173,6 @@ class LiveMediaProvider:
 
     def tracked_image(self, run_id: str, name: str, prompt: str,
                       references: list[tuple[str, str]]) -> tuple[str, str]:
-        if self.settings.image_provider != "fal":
-            return self.generate_image(prompt, references)
         journal = self.assets.directory(run_id) / f".{name}.fal.json"
         record = (FalClipAttempt.model_validate_json(journal.read_text(encoding="utf-8"))
                   if journal.exists() else FalClipAttempt(
@@ -194,37 +198,29 @@ class LiveMediaProvider:
     def generate_image(self, prompt: str, references: list[tuple[str, str]], *,
                        attempt: FalClipAttempt | None = None,
                        checkpoint: Callable[[], None] | None = None) -> tuple[str, str]:
-        if self.settings.image_provider == "fal":
-            width, height = map(int, self.settings.video_ratio.split(":"))
-            payload = {"prompt": prompt, "image_size": {"width": width, "height": height},
-                       "num_images": 1, "output_format": "png"}
-            endpoint = "text-to-image"
-            if references:
-                endpoint = "edit"
-                guidance = ", ".join(f"Image {index} is {name}"
-                                     for index, (name, _) in enumerate(references, 1))
-                payload.update(prompt=f"{guidance}. {prompt}",
-                               image_urls=[self.image_uri(path) for _, path in references])
-            if attempt is None:
-                result, task_id = self.fal_request(f"minimax/h3-image/{endpoint}", payload)
-            else:
-                result, task_id = self.fal_request(
-                    f"minimax/h3-image/{endpoint}", payload, attempt=attempt, checkpoint=checkpoint,
-                )
-                attempt.source_url = result["images"][0]["url"]
-                checkpoint()
-            return result["images"][0]["url"], task_id
-
-        images = [{"tag": f"ref{index}", "uri": self.image_uri(path)}
-                  for index, (_, path) in enumerate(references, 1)]
-        guidance = ", ".join(f"@ref{index} is {name}"
-                             for index, (name, _) in enumerate(references, 1))
-        task = self.runway.text_to_image.create(
-            model=self.settings.runway_image_model, ratio=self.settings.video_ratio,
-            prompt_text=f"{guidance}. {prompt}"[:1000],
-            **({"reference_images": images} if images else {}),
-        ).wait_for_task_output(timeout=600)
-        return task.output[0], task.id
+        width, height = map(int, self.settings.video_ratio.split(":"))
+        payload = {"prompt": prompt, "image_size": {"width": width, "height": height},
+                   "num_images": 1, "output_format": "png"}
+        endpoint = "text-to-image"
+        if references:
+            endpoint = "edit"
+            guidance = ", ".join(f"Image {index} is {name}"
+                                 for index, (name, _) in enumerate(references, 1))
+            payload.update(prompt=f"{guidance}. {prompt}",
+                           image_urls=[self.image_uri(path) for _, path in references])
+        if attempt is None:
+            result, task_id = self.fal_request(f"minimax/h3-image/{endpoint}", payload)
+        else:
+            if checkpoint is None:
+                raise ValueError("A tracked image requires a checkpoint")
+            result, task_id = self.fal_request(
+                f"minimax/h3-image/{endpoint}", payload, attempt=attempt, checkpoint=checkpoint,
+            )
+        usage.record_image(self.settings, task_id, result.get("usage"))
+        if attempt and checkpoint:
+            attempt.source_url = result["images"][0]["url"]
+            checkpoint()
+        return result["images"][0]["url"], task_id
 
     def fal_video(self, prompt: str, image: str | None, end_image: str | None,
                   *, attempt: FalClipAttempt | None = None,
@@ -232,23 +228,27 @@ class LiveMediaProvider:
         if attempt and attempt.source_url and attempt.queue_job:
             return attempt.source_url, attempt.queue_job.request_id
 
+        seconds = attempt.seconds if attempt else self.settings.video_clip_seconds
+        resolution = attempt.resolution if attempt else self.settings.fal_resolution.upper()
         payload = {
             "prompt": prompt,
-            "duration": attempt.seconds if attempt else self.settings.video_clip_seconds,
-            "resolution": attempt.resolution if attempt else self.settings.fal_resolution.upper(),
+            "duration": seconds,
+            "resolution": resolution,
             "image_url": image,
             "prompt_expansion_mode": "disabled",
         }
         if end_image:
             payload["end_image_url"] = end_image
-        if attempt and checkpoint:
+        if attempt is not None:
             result, task_id = self.fal_request(
                 "minimax/h3-max/image-to-video", payload, attempt=attempt, checkpoint=checkpoint,
             )
-            attempt.source_url = result["video"]["url"]
-            checkpoint()
         else:
             result, task_id = self.fal_request("minimax/h3-max/image-to-video", payload)
+        usage.record_video(self.settings, task_id, seconds, resolution)
+        if attempt and checkpoint:
+            attempt.source_url = result["video"]["url"]
+            checkpoint()
         return result["video"]["url"], task_id
 
     def fal_request(self, endpoint: str, payload: dict, *,
@@ -256,13 +256,18 @@ class LiveMediaProvider:
                     checkpoint: Callable[[], None] | None = None) -> tuple[dict, str]:
         root = "https://queue.fal.run/"
         job = attempt.queue_job if attempt else None
+        if job is None:
+            if attempt and attempt.state in {"submitting", "submitted"}:
+                raise RuntimeError(
+                    "fal submission is unconfirmed. Check fal request history before retrying."
+                )
+            if attempt and checkpoint is None:
+                raise ValueError("A tracked fal request requires a checkpoint")
+            # A budget stop must leave a reservation retryable, never marked as sent.
+            usage.check_budget(self.settings)
         with httpx.Client(headers={"Authorization": f"Key {self.settings.fal_key}"}, timeout=90) as client:
             if job is None:
                 if attempt and checkpoint:
-                    if attempt.state == "submitting":
-                        raise RuntimeError(
-                            "fal submission is unconfirmed. Check fal request history before retrying."
-                        )
                     attempt.state = "submitting"
                     checkpoint()
                 try:
@@ -312,31 +317,24 @@ class LiveMediaProvider:
         prompt = " ".join(filter(None, [scene.visual_prompt, scene.camera,
                                         scene.continuity, scene.sound_prompt]))
         seconds = fal_attempt.seconds if fal_attempt else self.settings.video_clip_seconds
-        if self.settings.video_provider == "fal":
-            url, task_id = self.fal_video(
-                prompt, image, self.image_uri(end_reference) if image and end_reference else None,
-                attempt=fal_attempt, checkpoint=checkpoint,
-            )
-        else:
-            task = self.runway.image_to_video.create(
-                model=self.settings.runway_video_model, prompt_text=prompt[:1000],
-                ratio=self.settings.video_ratio, duration=seconds, prompt_image=image,
-            ).wait_for_task_output(timeout=900)
-            url, task_id = task.output[0], task.id
+        url, task_id = self.fal_video(
+            prompt, image, self.image_uri(end_reference) if image and end_reference else None,
+            attempt=fal_attempt, checkpoint=checkpoint,
+        )
         filename = f"video_{scene.id}_v{attempt}.mp4"
         existing = self.assets.directory(run_id) / filename
         path = str(existing) if fal_attempt and existing.is_file() else self.assets.download(
             run_id, url, filename,
         )
-        if self.settings.vision_provider == "local":
-            ffmpeg(self.ffmpeg, "-xerror", "-i", path, "-map", "0:v:0", "-f", "null", "-")
+        # A few sample frames for visual review cannot establish that the whole clip decodes.
+        ffmpeg(self.ffmpeg, "-xerror", "-i", path, "-map", "0:v:0", "-f", "null", "-")
         previews = []
         for index, position in enumerate((0, seconds * 0.4, seconds * 0.8)):
             preview = self.assets.directory(run_id) / f"preview_{scene.id}_{attempt}_{index}.jpg"
             preview.unlink(missing_ok=True)
             process = subprocess.run(
                 [self.ffmpeg, "-y", "-ss", str(position), "-i", path, "-frames:v", "1", str(preview)],
-                capture_output=True, text=True, timeout=120, check=False,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False,
             )
             if process.returncode or not preview.is_file():
                 raise RuntimeError("FFmpeg preview failed: " + process.stderr[-600:])

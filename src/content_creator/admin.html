@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Админ-панель · AI Content Studio</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+  <script src="/admin/admin.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="wrap line">
+    <a class="brand" href="/">
+      <svg width="27" height="27" viewBox="0 0 28 28" aria-hidden="true">
+        <rect x="1" y="1" width="26" height="26" rx="7" fill="currentColor"/>
+        <path d="M10 7.5 20.5 14 10 20.5z" fill="#101410"/>
+      </svg> AI Content Studio
+    </a>
+    <a href="/studio/seasons" class="back">← К сериалам</a>
+  </div>
+</header>
+<main class="wrap">
+  <div class="line">
+    <h1>Админ-панель</h1>
+    <span id="mode" role="status">Подключение…</span>
+  </div>
+  <nav aria-label="Разделы админ-панели">
+    <a href="#usage">Расходы</a><a href="#keys">Ключи</a><a href="#models">Генерация</a><a href="#limits">Лимиты</a>
+  </nav>
+  <p id="pending" class="notice" role="status" hidden></p>
+  <p id="load-error" class="error" role="alert" hidden></p>
+
+  <section id="usage" aria-label="Расходы">
+    <div class="line period">
+      <div class="switch" role="group" aria-label="Период">
+        <button data-days="1">24 часа</button><button data-days="7">7 дней</button>
+        <button data-days="30" aria-pressed="true">30 дней</button><button data-days="0">Всё время</button>
+      </div>
+      <button id="refresh" class="quiet">↻ Обновить</button>
+    </div>
+    <p class="error" id="usage-error" role="alert" hidden></p>
+    <div id="report" hidden>
+      <div class="numbers panel">
+        <div><span>Оценка расходов</span><strong id="kzt" class="accent"></strong><small id="usd"></small></div>
+        <div><span>Токены</span><strong id="tokens"></strong><small id="split"></small></div>
+        <div><span>Запросы</span><strong id="requests"></strong><small id="images"></small></div>
+        <div><span>Секунды видео</span><strong id="seconds"></strong><small id="speech"></small></div>
+      </div>
+      <div class="budget panel">
+        <div class="line">
+          <h2>Текущий месяц</h2><a href="#limits">Настроить лимит →</a>
+        </div>
+        <div id="budget-label"></div>
+        <progress id="meter" aria-label="Использовано месячного лимита"></progress>
+        <p id="unpriced" class="notice" hidden></p>
+      </div>
+      <h2>По моделям</h2>
+      <div id="empty" class="panel blank" hidden>
+        <strong>За этот период записей нет</strong>
+        <p>Здесь появятся расходы после запросов в LIVE.</p>
+        <a href="#models">Настроить генерацию →</a>
+      </div>
+      <div class="panel scroll" id="by-model">
+        <table aria-label="Расходы по моделям">
+          <thead><tr><th>Сервис и модель</th><th>Запросы</th><th>Вход</th><th>Из кэша¹</th><th>Выход</th>
+          <th>Медиа</th><th>Оценка</th></tr></thead><tbody id="models-body"></tbody>
+        </table>
+      </div>
+      <div id="history">
+        <h2>Последние запросы</h2>
+        <div class="panel scroll">
+          <table aria-label="До 50 последних запросов">
+            <thead><tr><th>Местное время</th><th>Модель</th><th>Задача</th><th>Объём</th><th>Оценка</th></tr></thead>
+            <tbody id="recent-body"></tbody>
+          </table>
+        </div>
+        <p class="hint">¹ Кэш входит во входные токены. В журнале до 50 последних запросов.</p>
+      </div>
+      <p class="hint">Оценка по ответам API в этой студии и заданному курсу. Скидки, подписки и бесплатные квоты не учтены.</p>
+    </div>
+  </section>
+
+  <div id="editor" hidden>
+    <section id="keys" hidden aria-label="Ключи">
+      <h2>Ключи сервисов</h2>
+      <p class="intro">Ключи хранятся открытым текстом в <code>.env</code>. Любой с доступом к панели может показать ключ на 20 секунд.</p>
+      <div id="providers" class="panel"></div>
+      <div class="panel block">
+        <div class="line"><h2>Голос рассказчика</h2><a href="https://elevenlabs.io/app/voice-lab" target="_blank" rel="noreferrer">Выбрать голос ↗</a></div>
+        <label>ElevenLabs Voice ID<input name="ELEVENLABS_NARRATOR_VOICE_ID" spellcheck="false" autocomplete="off" placeholder="Вставьте Voice ID из My Voices"></label>
+        <p class="hint">Этим голосом говорят и персонажи без собственного Voice ID.</p>
+      </div>
+    </section>
+    <section id="models" hidden aria-label="Генерация">
+      <h2>Генерация</h2>
+      <div class="panel block">
+        <label>Режим студии<select name="CC_MODE"><option value="mock">MOCK · без оплаты</option><option value="live">LIVE · платные API</option></select></label>
+        <p class="hint">В LIVE GPT-6.3 Astra пишет сценарий и проверяет кадры. Расходы начинаются с планирования.</p>
+      </div>
+      <div class="fields">
+        <div class="panel block">
+          <label class="toggle"><input name="CC_ENABLE_VIDEO" type="checkbox">Создавать кадры и видео</label>
+          <p class="hint">fal · MiniMax H3 Image и H3 Max</p>
+          <label id="video">Разрешение видео<select name="CC_FAL_RESOLUTION"><option>480p</option><option>768p</option><option>1080p</option></select></label>
+        </div>
+        <div class="panel block">
+          <label class="toggle"><input name="CC_ENABLE_AUDIO" type="checkbox">Озвучивать рассказчика и персонажей</label>
+          <p class="hint">ElevenLabs · Multilingual v2</p>
+          <p class="hint"><a href="#keys">Настроить голос рассказчика →</a></p>
+        </div>
+      </div>
+      <p id="missing" class="hint"></p>
+    </section>
+    <section id="limits" hidden aria-label="Лимиты">
+      <h2>Контроль расходов</h2>
+      <div class="panel block">
+        <div class="fields">
+          <label>Лимит на календарный месяц, ₸<input name="CC_MONTHLY_BUDGET_KZT" type="number" min="0" step="any" required></label>
+          <label>Курс за 1 доллар США, ₸<input name="CC_USD_KZT" type="number" min="0" step="any" required></label>
+        </div>
+        <p class="hint">0 отключает лимит. Курс применяется ко всей истории.</p>
+        <p class="notice">При достижении лимита студия остановится перед следующим запросом. Уже отправленные задачи и запросы без цены могут превысить бюджет.</p>
+      </div>
+      <div class="panel block">
+        <h2>На один эпизод</h2>
+        <div class="fields">
+          <label>Максимум планов<input name="CC_MAX_SCENES" type="number" min="1" required></label>
+          <label>Длина клипа, с<input name="CC_VIDEO_CLIP_SECONDS" type="number" min="1" max="15" required></label>
+          <label>Бюджет видео с повторами, с<input name="CC_MAX_VIDEO_SECONDS" type="number" min="0" required></label>
+          <label>Отдельно на ручные дубли, с<input name="CC_MAX_MANUAL_VIDEO_SECONDS" type="number" min="0" required></label>
+          <label>Автоповторы при браке<input name="CC_MAX_QC_RETRIES" type="number" min="0" required></label>
+        </div>
+        <p class="hint" id="capacity"></p>
+      </div>
+    </section>
+    <p class="hint" id="overrides" hidden></p>
+  </div>
+  <aside id="actions" hidden>
+    <div>
+      <strong id="changes"></strong>
+      <p id="save-error" class="error" role="alert" hidden></p>
+    </div>
+    <div class="buttons"><button id="reset">Отменить</button><button id="save" class="primary">Сохранить</button></div>
+  </aside>
+</main>
+</body>
+</html>

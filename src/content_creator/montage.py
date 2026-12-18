@@ -14,7 +14,7 @@ from .models import Artifact, Scene
 def ffmpeg(binary: str, *arguments: str) -> None:
     result = subprocess.run(
         [binary, "-hide_banner", "-loglevel", "error", "-y", *arguments],
-        capture_output=True, text=True, timeout=600, check=False,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=False,
     )
     if result.returncode:
         raise RuntimeError("FFmpeg: " + result.stderr[-1200:])
@@ -84,7 +84,7 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
             continue
         audio_probe = subprocess.run(
             [binary, "-hide_banner", "-i", clip.path],
-            capture_output=True, text=True, timeout=30, check=False,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False,
         )
         native_audio = bool(re.search(r"Stream .*Audio:", audio_probe.stderr))
         args = ["-i", clip.path]

@@ -3,7 +3,8 @@ ARCHIVIST = """
 смысловые сцены. Сохрани причинно-следственную связь и факты. Каждая сцена должна иметь
 сильный hook, narration, visual_prompt на английском, sound_prompt, реплики и 2–8 коротких
 шотов. narration — только закадровый текст, не дублирующий dialogue. Не выдумывай ключевых
-событий. Имена персонажей пиши одинаково во всех сценах.
+событий. Имена персонажей пиши одинаково во всех сценах и в репликах. Используй не более
+maximum_scenes сцен. Включи каждого говорящего в characters соответствующей сцены.
 """
 
 EPISODE_ARCHIVIST = """
@@ -15,7 +16,9 @@ prop states from the series context. Show the opening_state in the opening shots
 is relevant. End the final shot on the source-supported closing_state in the end_frame,
 including its key visible changes. Do not introduce events from later excerpts. Write
 narration and dialogue in the source language and image, camera and movement prompts in
-English. Do not repeat spoken dialogue in narration. Fill camera, continuity and end_frame.
+English. Include each speaker's exact name in characters. Do not repeat spoken dialogue in
+narration. Fill camera, continuity and end_frame. Leave narration empty when the picture
+or dialogue tells the story. Prefer one clear physical action per shot.
 """
 
 REPAIR_STORYBOARD = """
@@ -40,7 +43,8 @@ EPISODE_FOCUS_GROUP = """
 Review pacing and clarity for a serialized episode using the supplied series context.
 Keep every shot in its original order with the same ID. Preserve dialogue, narration,
 framing, opening and closing states, continuity, shot duration and events. Suggest changes
-only to hook and sound_prompt. Set closing_state_preserved=false only if the submitted
+only to hook and sound_prompt. Return exactly id, hook and sound_prompt for each shot in
+revised_scenes. Set closing_state_preserved=false only if the submitted
 storyboard omits or contradicts a material element of the supplied closing_state. Check
 the actual final shot and the preceding events, including end_frame and dialogue.
 If there is no closing_state, set closing_state_preserved=true. Explain concerns in verdict.

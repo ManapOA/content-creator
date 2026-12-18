@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from .agents import (
     ArchivistAgent,
     AudioAgent,
-    DirectorAgent,
     EditorAgent,
     FocusGroupAgent,
     LorekeeperAgent,
@@ -27,27 +28,53 @@ class PipelineOrchestrator:
         media = build_media_provider(settings)
         ai = OpenAIRoleEngine(settings) if settings.mode == "live" else None
         self.media = media
-        self.archivist = ArchivistAgent(settings.scene_target_seconds, ai, settings.max_scenes)
+        capacity = settings.max_scenes
+        if settings.enable_video:
+            capacity = min(capacity, settings.max_video_seconds // settings.video_clip_seconds)
+        self.archivist = ArchivistAgent(settings.scene_target_seconds, ai, capacity)
         self.lorekeeper = LorekeeperAgent(self.repository, media, ai)
         self.focus_group = FocusGroupAgent(ai)
         narrator = settings.elevenlabs_narrator_voice_id or "mock-narrator"
         self.audio = AudioAgent(self.repository, media, narrator)
-        self.director = DirectorAgent(media)
-        self.quality = QualityAgent(ai if settings.vision_provider != "local" else None)
+        self.quality = QualityAgent(ai)
         self.editor = EditorAgent(media)
 
     def create_run(self, project_id: str, title: str, source_text: str) -> PipelineRun:
         return self.repository.save_run(PipelineRun(
-            project_id=project_id, title=title, source_text=source_text
+            project_id=project_id, title=title, source_text=source_text, mode=self.settings.mode,
         ))
 
+    def run_mode(self, run: PipelineRun) -> Literal["mock", "live"] | None:
+        """Infer the mode of pre-migration runs without opening any media files."""
+        if run.mode is not None:
+            return run.mode
+        mock = any(a.path.lower().endswith(".json") for a in run.artifacts)
+        live = any(not a.path.lower().endswith(".json") for a in run.artifacts)
+        journals = (self.settings.asset_dir / run.id).glob(".*.fal.json")
+        if live or run.fal_clip_attempts or any(journals):
+            if mock:
+                raise ValueError("Режим запуска неоднозначен. Найдены материалы mock и live.")
+            return "live"
+        return "mock" if mock else None
+
+    def check_mode(self, run: PipelineRun) -> None:
+        mode = self.run_mode(run)
+        if mode is not None and mode != self.settings.mode:
+            raise ValueError(f"Режим запуска — {mode}. Для продолжения установите CC_MODE={mode}.")
+        if not self.settings.enable_video and (run.generated_seconds or run.fal_clip_attempts):
+            raise ValueError(
+                "Режим запуска изменён. Для завершения видео установите CC_ENABLE_VIDEO=true."
+            )
+        run.mode = self.settings.mode
+
     def plan_run(self, run: PipelineRun, context: dict | None = None) -> PipelineRun:
+        self.check_mode(run)
         run.stage = Stage.STORYBOARD
+        capacity = self.archivist.max_scenes
+        if capacity < 1:
+            raise ValueError("Video budget limit cannot accommodate one shot")
         if context:
             clip_seconds = self.settings.video_clip_seconds
-            capacity = min(self.settings.max_scenes, self.settings.max_video_seconds // clip_seconds)
-            if not capacity:
-                raise ValueError("The episode video budget cannot accommodate one shot")
             context = {**context, "clip_seconds": clip_seconds,
                        "maximum_scenes": capacity, "target_shots": min(12, capacity)}
         scenes = self.archivist.create_storyboard(run.source_text, context)
@@ -76,6 +103,7 @@ class PipelineOrchestrator:
             raise KeyError(f"Run {run_id} not found")
         if run.status == RunStatus.COMPLETED:
             return run
+        self.check_mode(run)
         if run.season_id:
             season = self.repository.get_season(run.season_id)
             from .season import Season
@@ -88,6 +116,9 @@ class PipelineOrchestrator:
         try:
             if not run.plan_ready:
                 self.plan_run(run)
+            if self.settings.enable_video:
+                self._recover_submitted_clips(run)
+                self._check_video_budget(run)
             self.prepare_media(run)
             if self.settings.enable_video:
                 self.render_shots(run)
@@ -143,8 +174,7 @@ class PipelineOrchestrator:
                 self.repository.save_run(run)
             else:
                 first = existing["shot_frame"]
-            if (self.settings.video_provider == "fal" and scene.end_frame
-                    and "shot_end" not in existing):
+            if scene.end_frame and "shot_end" not in existing:
                 run.active_shot_id, run.media_phase = scene.id, "keyframes"
                 self.repository.save_run(run)
                 last = self.media.shot_frame(
@@ -156,6 +186,8 @@ class PipelineOrchestrator:
     def preview_run(self, run: PipelineRun) -> None:
         if any(a.kind == "animatic" for a in run.artifacts):
             return
+        self.check_mode(run)
+        self._check_video_budget(run)
         self.prepare_media(run)
         self.prepare_frames(run)
         run.active_shot_id, run.media_phase = None, "montage"
@@ -232,6 +264,39 @@ class PipelineOrchestrator:
         attempts.extend(a.attempt for a in run.fal_clip_attempts if a.scene_id == shot_id)
         return max(attempts, default=0) + 1
 
+    def _recover_submitted_clips(self, run: PipelineRun) -> None:
+        """Save previously paid results before checking the budget for new work."""
+        saved = {(a.scene_id, a.metadata.get("attempt")) for a in run.artifacts
+                 if a.kind == "video_clip"}
+        for record in run.fal_clip_attempts:
+            if record.manual or record.state != "submitted" or (
+                record.scene_id, record.attempt
+            ) in saved:
+                continue
+            scene = next(s for s in run.scenes if s.id == record.scene_id)
+            run.active_shot_id, run.media_phase = scene.id, "generating"
+            self.repository.save_run(run)
+            clip = self.generate_clip(run, scene, record.attempt, None, None)
+            run.artifacts.append(clip)
+            self.repository.save_run(run)
+
+    def _check_video_budget(self, run: PipelineRun) -> None:
+        """Leave room for all shots, including after a QC rejection or a settings change."""
+        clips = {(a.scene_id, a.metadata.get("attempt")): a for a in run.artifacts
+                 if a.kind == "video_clip"}
+        # Both accepted clips and clips awaiting QC have already been charged.
+        covered = {a.scene_id for a in clips.values() if a.metadata.get("qc") in {None, "accepted"}}
+        covered.update(a.scene_id for a in run.fal_clip_attempts
+                       if not a.manual and a.state != "failed"
+                       and (a.scene_id, a.attempt) not in clips)
+        needed = sum(scene.id not in covered for scene in run.scenes)
+        minimum = run.generated_seconds + needed * self.settings.video_clip_seconds
+        if needed and minimum > self.settings.max_video_seconds:
+            raise RuntimeError(
+                f"Video budget limit reached. This run needs at least {minimum} seconds "
+                f"(CC_MAX_VIDEO_SECONDS={self.settings.max_video_seconds})."
+            )
+
     def generate_clip(self, run: PipelineRun, scene: Scene, attempt: int,
                       reference: str | None, ending: str | None, *,
                       manual: bool = False) -> Artifact:
@@ -239,32 +304,42 @@ class PipelineOrchestrator:
                          and a.scene_id == scene.id and a.metadata.get("attempt") == attempt), None)
         if existing:
             return existing
-        durable = isinstance(self.media, LiveMediaProvider) and self.settings.video_provider == "fal"
+        fal = self.media if isinstance(self.media, LiveMediaProvider) else None
         record = next((a for a in run.fal_clip_attempts
                        if a.scene_id == scene.id and a.attempt == attempt), None)
-        if record and not durable:
-            raise ValueError("Restore the fal profile to resume this video request")
+        if record and fal is None:
+            raise ValueError("Для продолжения заказа fal включите LIVE.")
+        if record and record.state == "submitted" and not record.queue_job:
+            raise RuntimeError("fal submission is unconfirmed. Missing queue job ID.")
+        field = "manual_video_seconds" if manual else "generated_seconds"
+        limit = self.settings.max_manual_video_seconds if manual else self.settings.max_video_seconds
+        # A reserved attempt still needs a paid POST. Polling an existing task is safe.
+        if record and record.state == "reserved" and getattr(run, field) > limit:
+            raise RuntimeError("Video budget limit reached")
         if record is None:
+            if not manual:
+                self._check_video_budget(run)
             seconds = self.settings.video_clip_seconds
-            field = "manual_video_seconds" if manual else "generated_seconds"
-            limit = self.settings.max_manual_video_seconds if manual else self.settings.max_video_seconds
             charged = getattr(run, field) + seconds
             if charged > limit:
                 raise RuntimeError("Video budget limit reached")
             setattr(run, field, charged)
-            if durable:
+            if fal:
                 record = FalClipAttempt(
                     scene_id=scene.id, attempt=attempt, manual=manual, seconds=seconds,
                     resolution=self.settings.fal_resolution.upper(), visual_prompt=scene.visual_prompt,
                 )
                 run.fal_clip_attempts.append(record)
             self.repository.save_run(run)
-        if record:
+        if record and fal:
+            def checkpoint() -> None:
+                self.repository.save_run(run)
+
             try:
-                clip = self.media.video_clip(
+                clip = fal.video_clip(
                     run.id, scene.model_copy(update={"visual_prompt": record.visual_prompt}),
                     attempt, reference, ending, fal_attempt=record,
-                    checkpoint=lambda: self.repository.save_run(run),
+                    checkpoint=checkpoint,
                 )
             except FalTaskFailed:
                 record.state = "failed"
@@ -272,7 +347,7 @@ class PipelineOrchestrator:
                 raise
             clip.metadata["submitted_visual_prompt"] = record.visual_prompt
             return clip
-        return self.director.generate(run.id, scene, attempt, reference, ending)
+        return self.media.video_clip(run.id, scene, attempt, reference, ending)
 
     def render_shots(self, run: PipelineRun) -> None:
         if run.season_id:
@@ -293,7 +368,10 @@ class PipelineOrchestrator:
             ending = next((a for a in run.artifacts if a.kind == "shot_end"
                            and a.scene_id == scene.id), None)
 
-            for attempt in range(1, self.settings.max_qc_retries + 2):
+            # Finish QC on a saved take even if the operator lowered the retry limit.
+            first = next((a.metadata["attempt"] for a in clips if not a.metadata.get("qc")), 1)
+            last = max(first, self.settings.max_qc_retries + 1)
+            for attempt in range(first, last + 1):
                 clip = next((a for a in clips if a.metadata["attempt"] == attempt), None)
                 if any(a.scene_id == scene.id and a.attempt == attempt and a.state == "failed"
                        for a in run.fal_clip_attempts):

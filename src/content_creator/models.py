@@ -128,6 +128,7 @@ class FalClipAttempt(BaseModel):
 
 class PipelineRun(BaseModel):
     id: str = Field(default_factory=lambda: new_id("run"))
+    mode: Literal["mock", "live"] | None = None
     project_id: str
     title: str
     source_text: str

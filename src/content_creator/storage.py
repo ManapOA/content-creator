@@ -1,5 +1,7 @@
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,10 +16,12 @@ class Repository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.path)
-        con.row_factory = sqlite3.Row
-        return con
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        # SQLite's transaction context commits or rolls back, but leaves the file open.
+        with closing(sqlite3.connect(self.path)) as con, con:
+            con.row_factory = sqlite3.Row
+            yield con
 
     def _init_schema(self) -> None:
         with self._connect() as con:
