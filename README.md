@@ -68,7 +68,7 @@ py -m venv .venv
 
 Обновите версию в pyproject.toml, src/content_creator/__init__.py, src/content_creator/api.py и windows/setup.iss. Добавьте раздел `## vX.Y.Z` в [историю версий](CHANGELOG.md) с описанием изменений и ссылками для этой версии. После отправки коммита в main создайте тег `git tag vX.Y.Z` и отправьте его командой `git push origin vX.Y.Z`, подставив номер версии.
 
-GitHub Actions проверит версию, запустит тесты на Windows, соберёт EXE и опубликует его вместе с SHA256SUMS.txt в GitHub Releases. Обычный push в main релиз не создаёт. Результат доступен в [Actions](https://github.com/ManapOA/content-creator/actions/workflows/release.yml).
+GitHub Actions проверит версию, запустит тесты на Windows, соберёт EXE и опубликует его вместе с SHA256SUMS.txt в GitHub Releases. Обычный push в main релиз не создаёт. Если тег уже отправлен, но релиза ещё нет, откройте Windows release → Run workflow, выберите main и укажите существующий тег. Результат доступен в [Actions](https://github.com/ManapOA/content-creator/actions/workflows/release.yml).
 
 ## Локальные данные
 

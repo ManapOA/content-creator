@@ -1,13 +1,22 @@
 name: Windows release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (vX.Y.Z)
+        required: true
+        type: string
   push:
     tags: ['v*.*.*']
 
 permissions:
   contents: write
 
-concurrency: release-${{ github.ref }}
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+concurrency: release-${{ inputs.tag || github.ref_name }}
 
 jobs:
   windows:
@@ -16,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -25,7 +35,7 @@ jobs:
         run: |
           import os, re, tomllib
           from pathlib import Path
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ["RELEASE_TAG"]
           version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
           if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or tag != "v" + version:
               raise SystemExit("Tag does not match project version")
@@ -63,4 +73,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/ContentCreator-Setup-x64.exe dist/SHA256SUMS.txt --verify-tag --title "Content Creator $env:GITHUB_REF_NAME для Windows" --notes-file notes.md
+          gh release create $env:RELEASE_TAG dist/ContentCreator-Setup-x64.exe dist/SHA256SUMS.txt --verify-tag --title "Content Creator $env:RELEASE_TAG для Windows" --notes-file notes.md
