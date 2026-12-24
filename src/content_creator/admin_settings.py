@@ -19,7 +19,7 @@ API_KEYS = frozenset({"OPENAI_API_KEY", "ELEVENLABS_API_KEY", "FAL_KEY"})
 PUBLIC_FIELDS = frozenset({
     "CC_MODE", "CC_ENABLE_AUDIO", "CC_ENABLE_VIDEO",
     "CC_MAX_QC_RETRIES", "CC_MAX_SCENES", "CC_MAX_VIDEO_SECONDS",
-    "CC_MAX_MANUAL_VIDEO_SECONDS", "CC_VIDEO_CLIP_SECONDS", "CC_FAL_RESOLUTION",
+    "CC_MAX_MANUAL_VIDEO_SECONDS", "CC_VIDEO_CLIP_SECONDS", "CC_FAL_RESOLUTION", "CC_VIDEO_RATIO",
     "ELEVENLABS_NARRATOR_VOICE_ID", "CC_USD_KZT", "CC_MONTHLY_BUDGET_KZT",
 })
 _NAMES = {name.lower(): name for name in PUBLIC_FIELDS | API_KEYS}
@@ -111,6 +111,10 @@ def _edit(raw: bytes, changes: dict[str, str]) -> bytes:
     overrides = _overridden()
     values = {}
     for name, value in changes.items():
+        if name == "CC_VIDEO_RATIO" and value not in (
+            "720:1280", "1080:1920", "1280:720", "1920:1080", "720:720", "1080:1080",
+        ):
+            raise AdminSettingsError("Выберите формат и размер готового видео.")
         value = _validate(name, value)
         if name in overrides:
             raise AdminSettingsError(f"{name} задана в окружении процесса.", 409)

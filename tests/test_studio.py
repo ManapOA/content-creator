@@ -32,7 +32,21 @@ def test_resume_with_audio(tmp_path):
     assert len([a for a in run.artifacts if a.kind == "dialogue_audio"]) == 1
 
 
-def test_montage_keeps_original_duration(tmp_path):
+@pytest.mark.parametrize("size", [
+    "720:1280", "1080:1920", "1280:720", "1920:1080", "720:720", "1080:1080",
+])
+def test_montage_keeps_original_duration(tmp_path, size):
+    from content_creator.admin_settings import AdminSettings
+
+    path = tmp_path / ".env"
+    store = AdminSettings(path)
+    settings = Settings(_env_file=path, mode="mock")
+    revision = store.snapshot(settings)["revision"]
+    store.save(settings, revision, {"CC_VIDEO_RATIO": size})
+    saved = Settings(_env_file=path)
+    assert saved.video_ratio == size
+    assert saved.fal_resolution == settings.fal_resolution
+
     from content_creator.models import Artifact, Scene
     from content_creator.montage import ffmpeg, render_episode
 
@@ -42,9 +56,13 @@ def test_montage_keeps_original_duration(tmp_path):
     ffmpeg(binary, "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=24:d=2", str(path))
     clip = Artifact(kind="video_clip", path=str(path), scene_id=scene.id,
                     metadata={"qc": "accepted"})
-    output = render_episode(binary, tmp_path, [scene], [clip], "64:64", 1)
+    output = render_episode(binary, tmp_path, [scene], [clip], saved.video_ratio, 1)
     assert output.metadata["duration_seconds"] == 2
-    ffmpeg(binary, "-xerror", "-i", output.path, "-f", "null", "-")
+    probe = subprocess.run(
+        [binary, "-xerror", "-i", output.path, "-f", "null", "-"],
+        check=True, capture_output=True, encoding="utf-8", errors="replace",
+    )
+    assert size.replace(":", "x") in probe.stderr
 
 
 def test_style_survives_restart_and_retake(tmp_path):

@@ -33,7 +33,8 @@ class ArchivistAgent:
         self.ai = ai
         self.max_scenes = max_scenes
 
-    def create_storyboard(self, text: str, context: dict | None = None) -> list[Scene]:
+    def create_storyboard(self, text: str, context: dict | None = None, *,
+                          frame_size: str = "720:1280") -> list[Scene]:
         series = context or {}
         limit = min(self.max_scenes, series.get("maximum_scenes", self.max_scenes))
         if not text.strip():
@@ -43,6 +44,7 @@ class ArchivistAgent:
 
         if self.ai:
             instructions = prompts.EPISODE_ARCHIVIST if context else prompts.ARCHIVIST
+            instructions += f" Compose all shots for a {frame_size} pixel frame (width:height)."
             payload = {**series, "source_text": text,
                        "target_scene_seconds": series.get("clip_seconds", self.target_seconds),
                        "maximum_scenes": limit}

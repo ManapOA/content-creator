@@ -133,3 +133,7 @@ aside .error {padding:0;margin-top:4px;background:none}
   aside button {flex:1}
   aside .error {max-height:18vh;overflow:auto}
 }
+
+#video-summary {display:block;margin-top:16px;padding:12px 14px;border-radius:8px;
+  background:#10131a;color:var(--lime);font-weight:600;font-size:14px}
+#video select {min-width:0;max-width:100%}

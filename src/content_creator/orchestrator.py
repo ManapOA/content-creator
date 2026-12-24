@@ -77,7 +77,9 @@ class PipelineOrchestrator:
             clip_seconds = self.settings.video_clip_seconds
             context = {**context, "clip_seconds": clip_seconds,
                        "maximum_scenes": capacity, "target_shots": min(12, capacity)}
-        scenes = self.archivist.create_storyboard(run.source_text, context)
+        scenes = self.archivist.create_storyboard(
+            run.source_text, context, frame_size=self.settings.video_ratio,
+        )
         run.stage = Stage.FOCUS_GROUP
         run.scenes = self.focus_group.review_and_rewrite(scenes, context)
         if context:

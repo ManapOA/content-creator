@@ -102,7 +102,29 @@
         <div class="panel block">
           <label class="toggle"><input name="CC_ENABLE_VIDEO" type="checkbox">Создавать кадры и видео</label>
           <p class="hint">fal · MiniMax H3 Image и H3 Max</p>
-          <label id="video">Разрешение видео<select name="CC_FAL_RESOLUTION"><option>480p</option><option>768p</option><option>1080p</option></select></label>
+          <div id="video">
+            <label>Формат видео
+              <select id="orientation">
+                <option value="portrait">Вертикальное · 9:16</option>
+                <option value="landscape">Горизонтальное · 16:9</option>
+                <option value="square">Квадратное · 1:1</option>
+              </select>
+            </label>
+            <p class="hint" id="platforms"></p>
+            <label>Качество генерации
+              <select name="CC_FAL_RESOLUTION">
+                <option value="480p">480p · Экономное</option>
+                <option value="768p">768p · Стандартное</option>
+                <option value="1080p">1080p · Высокое</option>
+              </select>
+            </label>
+            <p class="hint">Влияет на детализацию и стоимость видео в fal.</p>
+            <label>Размер готового видео
+              <select name="CC_VIDEO_RATIO" id="export-size"></select>
+            </label>
+            <output id="video-summary" aria-live="polite"></output>
+            <p class="hint">Увеличение размера при экспорте не добавляет деталей. Выберите формат до создания сезона.</p>
+          </div>
         </div>
         <div class="panel block">
           <label class="toggle"><input name="CC_ENABLE_AUDIO" type="checkbox">Озвучивать рассказчика и персонажей</label>

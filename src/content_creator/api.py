@@ -53,7 +53,7 @@ async def lifespan(app: FastAPI):
                 wait(pending)
 
 
-app = FastAPI(lifespan=lifespan, title="Content Creator Pipeline", version="0.1.1")
+app = FastAPI(lifespan=lifespan, title="Content Creator Pipeline", version="0.1.2")
 app.include_router(admin_router(lambda: settings))
 
 

@@ -259,10 +259,43 @@ function changes() {
 function dirty() {
   return config && Object.keys(changes()).length > 0;
 }
+const formats = {
+  portrait: {sizes:['720:1280', '1080:1920'], hint:'Для смартфонов, Reels, TikTok и Shorts.'},
+  landscape: {sizes:['1280:720', '1920:1080'], hint:'Для YouTube, мониторов и телевизоров.'},
+  square: {sizes:['720:720', '1080:1080'], hint:'Для квадратных публикаций в ленте.'}
+};
+const orientation = $('orientation');
+const exportSize = $('export-size');
+function fillSizes(index) {
+  const format = formats[orientation.value];
+  exportSize.replaceChildren(...format.sizes.map((size, i) => {
+    const quality = ['square', 'custom'].includes(orientation.value) ? '' : (i ? ' · Full HD' : ' · HD');
+    return new Option(size.replace(':', ' × ') + quality, size);
+  }));
+  exportSize.selectedIndex = index;
+  $('platforms').textContent = format.hint;
+}
+function loadFormat(size, disabled) {
+  delete formats.custom;
+  const key = Object.keys(formats).find(k => formats[k].sizes.includes(size));
+  orientation.querySelector('[value="custom"]')?.remove();
+  if (!key) {
+    formats.custom = {sizes:[size], hint:'Размер из настроек .env'};
+    orientation.add(new Option('Свой формат', 'custom'));
+  }
+  orientation.value = key || 'custom';
+  orientation.disabled = disabled;
+  fillSizes(formats[orientation.value].sizes.indexOf(size));
+}
+orientation.addEventListener('input', () => {
+  fillSizes(Math.min(exportSize.selectedIndex, formats[orientation.value].sizes.length - 1));
+});
 function updateDraft() {
   if (!config) return;
   const read = name => value(controls.get('CC_' + name));
   $('video').hidden = read('ENABLE_VIDEO') !== 'true';
+  $('video-summary').textContent = orientation.selectedOptions[0].textContent
+    + ' · ' + exportSize.value.replace(':', ' × ') + ' · MP4';
   const length = Number(read('VIDEO_CLIP_SECONDS'));
   const capacity = Math.min(Number(read('MAX_SCENES')), Math.floor(Number(read('MAX_VIDEO_SECONDS')) / length));
   $('capacity').textContent = capacity > 0 && length > 0
@@ -275,6 +308,7 @@ function updateDraft() {
 }
 function drawSettings(data) {
   config = data;
+  loadFormat(data.values.CC_VIDEO_RATIO, data.overridden.includes('CC_VIDEO_RATIO'));
   const live = data.active.mode === 'live';
   $('mode').textContent = live ? 'LIVE · платные API' : 'MOCK · без оплаты';
   $('mode').classList.toggle('live', live);
