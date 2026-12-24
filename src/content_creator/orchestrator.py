@@ -93,7 +93,8 @@ class PipelineOrchestrator:
         if len({scene.id for scene in run.scenes}) != len(run.scenes):
             raise ValueError("Storyboard contains duplicate shot IDs")
         if run.season_id:
-            self.lorekeeper.synchronize(run.id, run.project_id, run.scenes, create_art=False)
+            self.lorekeeper.synchronize(run.id, run.project_id, run.scenes, create_art=False,
+                                        style_prompt=run.style_prompt)
         run.plan_ready = True
         return self.repository.save_run(run)
 
@@ -145,19 +146,31 @@ class PipelineOrchestrator:
             ))
             run.stage = Stage.AUDIO
             self.repository.save_run(run)
+        # A silent preview can be followed by a render with speech enabled.
+        # AudioAgent skips lines already saved, including after an interrupted render.
+        if self.settings.enable_audio:
+            for audio in self.audio.generate(
+                run.id, run.project_id, run.scenes, run.artifacts,
+            ):
+                run.artifacts.append(audio)
+                self.repository.save_run(run)
         if run.stage == Stage.AUDIO:
-            if self.settings.enable_audio:
-                for audio in self.audio.generate(
-                    run.id, run.project_id, run.scenes, run.artifacts,
-                ):
-                    run.artifacts.append(audio)
-                    self.repository.save_run(run)
             run.stage = Stage.VIDEO
             self.repository.save_run(run)
+
+    @staticmethod
+    def styled_scene(run: PipelineRun, scene: Scene) -> Scene:
+        if not run.style_prompt:
+            return scene
+        return scene.model_copy(update={
+            key: f"{run.style_prompt}. {value}"
+            for key in ("visual_prompt", "end_frame") if (value := getattr(scene, key))
+        })
 
     def prepare_frames(self, run: PipelineRun) -> None:
         lore = self.repository.get_lore(run.project_id)
         for scene in run.scenes:
+            scene = self.styled_scene(run, scene)
             existing = {a.kind: a for a in run.artifacts if a.scene_id == scene.id}
             references = [
                 (entity.name, path) for entity in lore
@@ -304,6 +317,7 @@ class PipelineOrchestrator:
                          and a.scene_id == scene.id and a.metadata.get("attempt") == attempt), None)
         if existing:
             return existing
+        scene = self.styled_scene(run, scene)
         fal = self.media if isinstance(self.media, LiveMediaProvider) else None
         record = next((a for a in run.fal_clip_attempts
                        if a.scene_id == scene.id and a.attempt == attempt), None)
@@ -389,7 +403,7 @@ class PipelineOrchestrator:
                 run.stage = Stage.QUALITY
                 run.active_shot_id, run.media_phase = scene.id, "quality"
                 self.repository.save_run(run)
-                issues = self.quality.inspect(scene, clip)
+                issues = self.quality.inspect(self.styled_scene(run, scene), clip)
                 clip.metadata["qc"] = "rejected" if issues else "accepted"
                 if issues:
                     clip.metadata["issues"] = [issue.model_dump() for issue in issues]

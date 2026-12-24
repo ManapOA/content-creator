@@ -1,6 +1,6 @@
 ﻿[Setup]
 AppName=Content Creator
-AppVersion=0.1.0
+AppVersion=0.1.1
 DefaultDirName={localappdata}\Programs\ContentCreator
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -12,7 +12,7 @@ DisableProgramGroupPage=yes
 [Languages]
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
-Source: "..\build\runtime\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "{#RuntimeDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "..\src\content_creator\*"; DestDir: "{app}\content_creator"; Excludes: "__pycache__"; Flags: ignoreversion
 Source: "..\studio_launcher.py"; DestDir: "{app}"
 Source: "desktop.py"; DestDir: "{app}"

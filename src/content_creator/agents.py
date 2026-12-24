@@ -119,7 +119,8 @@ class LorekeeperAgent:
         self.ai = ai
 
     def synchronize(self, run_id: str, project_id: str, scenes: Iterable[Scene],
-                    create_art: bool = True, discover: bool = True) -> list[Artifact]:
+                    create_art: bool = True, discover: bool = True,
+                    style_prompt: str = "") -> list[Artifact]:
         existing_items = self.repository.get_lore(project_id)
         existing = {(e.name, e.kind): e for e in existing_items}
         artifacts: list[Artifact] = []
@@ -146,7 +147,8 @@ class LorekeeperAgent:
             entity = existing.get((candidate.name, candidate.kind)) or LoreEntity(
                 project_id=project_id,
                 name=candidate.name, kind=candidate.kind, description=candidate.description,
-                visual_anchor=candidate.visual_anchor,
+                visual_anchor=(f"{style_prompt}. {candidate.visual_anchor}"
+                               if style_prompt else candidate.visual_anchor),
                 voice_id=None if self.ai else (
                     f"mock-{re.sub(r'[^a-zа-я0-9]+', '-', candidate.name.lower())}"
                 ),

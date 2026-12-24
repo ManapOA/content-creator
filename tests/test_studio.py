@@ -1,0 +1,127 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from content_creator.config import Settings
+from content_creator.orchestrator import PipelineOrchestrator
+from content_creator.season import CreateSeasonRequest, SeasonPipeline
+
+
+def studio(root, **options):
+    settings = Settings(_env_file=None, database_path=root / "studio.db", asset_dir=root / "assets",
+                        mode="mock", enable_video=True, **options)
+    return SeasonPipeline(PipelineOrchestrator(settings))
+
+
+def plan(app, **options):
+    request = CreateSeasonRequest(title="Test", source_text="Alice walked home.",
+                                  episode_count=1, **options)
+    return app.plan(app.create(request).id)
+
+
+def test_resume_with_audio(tmp_path):
+    app = studio(tmp_path, enable_audio=False)
+    season = plan(app)
+    app.preview(season.id)
+    resumed = studio(tmp_path, enable_audio=True)
+    resumed.render(season.id)
+    run = resumed.approve(season.id, season.episode_ids[0])
+    assert len([a for a in run.artifacts if a.kind == "dialogue_audio"]) == 1
+
+
+def test_montage_keeps_original_duration(tmp_path):
+    from content_creator.models import Artifact, Scene
+    from content_creator.montage import ffmpeg, render_episode
+
+    binary = Settings(_env_file=None).resolved_ffmpeg()
+    scene = Scene(ordinal=1, title="Shot", narration="", visual_prompt="Sky")
+    path = tmp_path / "old.mp4"
+    ffmpeg(binary, "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=24:d=2", str(path))
+    clip = Artifact(kind="video_clip", path=str(path), scene_id=scene.id,
+                    metadata={"qc": "accepted"})
+    output = render_episode(binary, tmp_path, [scene], [clip], "64:64", 1)
+    assert output.metadata["duration_seconds"] == 2
+    ffmpeg(binary, "-xerror", "-i", output.path, "-f", "null", "-")
+
+
+def test_style_survives_restart_and_retake(tmp_path):
+    app = studio(tmp_path)
+    season = plan(app, animation_style="watercolor")
+    app = studio(tmp_path)
+    assert app.get(season.id).animation_style == "watercolor"
+    app.preview(season.id)
+    app.render(season.id)
+    run = app.reviewable_episode(season.id, season.episode_ids[0])
+    run = app.regenerate(season.id, run.id, run.scenes[0].id, "Sunset")
+    prompts = [json.loads(Path(a.path).read_text(encoding="utf-8"))["prompt"]
+               for a in run.artifacts if a.kind in {"shot_frame", "video_clip", "concept_art"}]
+    assert len(prompts) >= 3
+    assert all("watercolor" in prompt for prompt in prompts)
+
+
+def test_second_process_cannot_open_busy_studio(tmp_path):
+    from content_creator.storage import studio_lock
+
+    database = tmp_path / "shared.db"
+    command = [sys.executable, "-c", """
+import sys
+from pathlib import Path
+from content_creator.storage import studio_lock
+try:
+    with studio_lock(Path(sys.argv[1])):
+        pass
+except RuntimeError:
+    sys.exit(3)
+""", str(database)]
+    with studio_lock(database):
+        assert subprocess.run(command, check=False).returncode == 3
+    assert subprocess.run(command, check=False).returncode == 0
+
+
+def test_manual_budget_survives_restart(tmp_path):
+    app = studio(tmp_path, max_manual_video_seconds=5, video_clip_seconds=5)
+    season = plan(app)
+    app.render(season.id)
+    run = app.reviewable_episode(season.id, season.episode_ids[0])
+    shot = run.scenes[0].id
+    app.regenerate(season.id, run.id, shot, "Rain")
+    resumed = studio(tmp_path, max_manual_video_seconds=5, video_clip_seconds=5)
+    with pytest.raises(ValueError, match="Лимит"):
+        resumed.regenerate(season.id, run.id, shot, "Snow")
+
+
+def test_monthly_budget(tmp_path):
+    from content_creator.usage import UsageLimitError, check_budget, record_speech
+
+    settings = studio(tmp_path, monthly_budget_kzt=40, usd_kzt=500).pipeline.settings
+    check_budget(settings)
+    record_speech(settings, 1000)
+    with pytest.raises(UsageLimitError):
+        check_budget(settings)
+
+
+def test_http_styles_and_container_admin(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CC_MODE", "mock")
+    monkeypatch.setenv("CC_DATABASE_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("CC_ASSET_DIR", str(tmp_path / "assets"))
+    monkeypatch.setenv("CC_CONTAINER_ADMIN", "true")
+    monkeypatch.setenv("CC_STUDIO_PASSWORD", "local-test-password")
+    from content_creator.api import app, settings
+
+    with TestClient(app, base_url="http://localhost:8000", client=("172.18.0.1", 5000)) as c:
+        assert c.get("/admin").status_code == 401
+        c.auth = ("operator", "local-test-password")
+        assert c.get("/admin").status_code == 200
+        assert c.get("/admin", headers={"Forwarded": "for=localhost"}).status_code == 403
+        assert c.get("/studio/seasons").text.count("<option ") == 13
+        data = {"title": "Season", "source_text": "Sunrise.", "episode_count": 1}
+        assert c.post("/seasons", json={**data, "animation_style": "unknown"}).status_code == 422
+        assert c.post("/seasons", json=data).json()["animation_style"] == "auto"
+        monkeypatch.setattr(settings, "container_admin", False)
+        assert c.get("/admin").status_code == 403

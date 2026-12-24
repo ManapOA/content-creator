@@ -1,3 +1,5 @@
+from .styles import AnimationStyle
+
 SEASON_HTML = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Мини-сериалы | AI Content Studio</title>
@@ -12,7 +14,7 @@ h2{margin-top:0}
 .hint{font-size:14px;color:#b6bfcc;margin:4px 0 16px}
 .summary{font-variant-numeric:tabular-nums;color:#d7dfeb}
 @media(max-width:520px){.fields{display:block}main{padding:20px 12px}section,article{padding:14px}}
-input,textarea{display:block;width:100%;padding:10px;margin:5px 0 14px;
+input,textarea,select{display:block;width:100%;padding:10px;margin:5px 0 14px;
 background:#101217;color:inherit;border:1px solid #494d5a;border-radius:6px;font:inherit}
 input[type=file]::file-selector-button{cursor:pointer;background:#292e3a;color:inherit;
 border:1px solid #494d5a;border-radius:5px;padding:5px 9px;margin-right:10px}
@@ -44,6 +46,8 @@ video{display:block;width:100%;max-height:72vh;background:#000;margin:12px 0}
 <label>Название<input name="title" maxlength="200" required></label>
 <label>Количество серий<input name="episode_count" type="number" min="1" max="12" value="3" required></label>
 </div>
+<label>Стиль анимации<select name="animation_style">{{STYLES}}</select></label>
+<p class="hint">Один стиль для всех серий, от первых кадров до повторных дублей.</p>
 <label for="story">Исходный текст</label>
 <p class="hint" id="import-help">Вставьте текст вручную или выберите TXT в кодировке UTF-8. Файл заменит текст в поле ниже. Можно внести правки. В работу уйдёт только содержимое поля.</p>
 <input type="file" id="source-file" aria-label="Заполнить поле из TXT" accept=".txt,text/plain" aria-describedby="import-help">
@@ -345,6 +349,7 @@ async function refresh() {
       const card = document.createElement('article');
       card.id = 'card-' + entry.id;
       add(card, 'h2', season.title);
+      add(card, 'p', 'Стиль: ' + state.style_label).className = 'hint';
       const mode = season.mode || index.mode;
       const canEdit = !state.busy && mode === index.mode;
       const canGenerate = canEdit && state.enable_video;
@@ -468,5 +473,7 @@ async function refresh() {
 }
 refresh();
 setInterval(refresh, 3000);
-</script></body></html>"""
+</script></body></html>""".replace("{{STYLES}}", "".join(
+    f'<option value="{style.value}">{style.label}</option>' for style in AnimationStyle
+))
 

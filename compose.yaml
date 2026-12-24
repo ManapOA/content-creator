@@ -5,9 +5,10 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - creator-data:/data
-    command: ["uvicorn", "content_creator.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    working_dir: /data
     environment:
-      CC_MODE: mock
+      CC_CONTAINER_ADMIN: "true"
+      CC_STUDIO_PASSWORD: ${CC_STUDIO_PASSWORD:?Set a studio password of at least 16 characters}
 
 volumes:
   creator-data:

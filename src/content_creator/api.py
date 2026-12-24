@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from hashlib import sha256
 from threading import RLock
 from typing import Literal
@@ -29,6 +30,7 @@ from .season import (
     SeasonPipeline,
 )
 from .season_ui import SEASON_HTML
+from .storage import studio_lock
 
 settings = Settings()
 orchestrator = PipelineOrchestrator(settings)
@@ -37,7 +39,21 @@ executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pipeline")
 active_jobs: dict[str, Future] = {}
 jobs_lock = RLock()
 
-app = FastAPI(title="Content Creator Pipeline", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    with studio_lock(settings.database_path):
+        try:
+            yield
+        finally:
+            with jobs_lock:
+                pending = list(active_jobs.values())
+            if pending:
+                from concurrent.futures import wait
+                wait(pending)
+
+
+app = FastAPI(lifespan=lifespan, title="Content Creator Pipeline", version="0.1.1")
 app.include_router(admin_router(lambda: settings))
 
 
@@ -51,6 +67,7 @@ async def protect_studio(request: Request, call_next: Callable):
             {"detail": "Режим студии изменился. Обновите страницу перед запуском."},
             status_code=409,
         )
+    request.state.container_admin = bool(settings.container_admin and settings.studio_password.get_secret_value())
     response = denied if denied is not None else await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -141,7 +158,7 @@ def studio_season(season_id: str) -> dict:
         ]
         runs.append(view)
     return {"season": season.model_dump(mode="json", exclude={"source_text", "planned_sources"}),
-            "episodes": runs, "busy": busy,
+            "episodes": runs, "busy": busy, "style_label": season.animation_style.label,
             "enable_video": settings.enable_video,
             "enable_audio": settings.enable_audio,
             "manual_budget": settings.max_manual_video_seconds,

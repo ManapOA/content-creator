@@ -340,7 +340,7 @@ class LiveMediaProvider:
                 raise RuntimeError("FFmpeg preview failed: " + process.stderr[-600:])
             previews.append(str(preview))
         return Artifact(kind="video_clip", path=path, scene_id=scene.id, metadata={
-            "attempt": attempt, "prompt": prompt, "source_url": url, "task_id": task_id,
+            "duration_seconds": seconds, "attempt": attempt, "prompt": prompt, "source_url": url, "task_id": task_id,
             "preview_path": previews[0], "preview_paths": previews,
         })
 

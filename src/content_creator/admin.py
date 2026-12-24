@@ -23,7 +23,8 @@ def local_admin(request: Request) -> None:
     # Allow a link from the local PDF or README to open the empty HTML shell.
     navigation = request.url.path == "/admin" and request.headers.get("sec-fetch-mode") == "navigate"
     if (
-        request.client is None or request.client.host not in {"127.0.0.1", "::1"}
+        request.client is None or (request.client.host not in {"127.0.0.1", "::1"}
+                                   and not request.state.container_admin)
         or not re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?", host)
         or any(h == "forwarded" or h.startswith("x-forwarded-") for h in request.headers)
         or (not navigation and request.headers.get("sec-fetch-site", "none")

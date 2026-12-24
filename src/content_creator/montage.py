@@ -47,11 +47,23 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
         clip = clips.get(scene.id)
         if clip is None:
             raise RuntimeError(f"Missing accepted clip for shot {scene.id}")
+        audio_probe = subprocess.run(
+            [binary, "-hide_banner", "-i", clip.path],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False,
+        )
+        native_audio = bool(re.search(r"Stream .*Audio:", audio_probe.stderr))
+        duration_match = re.search(r"Duration: (\d+):(\d+):([\d.]+)", audio_probe.stderr)
+        if duration_match:
+            hours, minutes, seconds = duration_match.groups()
+            duration = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+            shot_seconds = round(duration * 24) / 24 or clip_seconds
+        else:
+            shot_seconds = clip.metadata.get("duration_seconds", clip_seconds)
         lines = [a for a in artifacts if a.kind == "dialogue_audio" and a.scene_id == scene.id]
         files = [Path(a.path) for a in [clip, *lines]]
         stamps = [(str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns)
                   for path in files]
-        cache_key = hashlib.sha256(json.dumps([stamps, clip_seconds, ratio]).encode()).hexdigest()[:24]
+        cache_key = hashlib.sha256(json.dumps([stamps, shot_seconds, ratio]).encode()).hexdigest()[:24]
         shot = directory / f"edited_shot_{cache_key}.mp4"
         wavs = []
         elapsed = 0.0
@@ -74,19 +86,14 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
             elapsed += duration
             wavs.append(wav)
 
-        length = math.ceil(max(clip_seconds, elapsed) * 24) / 24
-        if elapsed > clip_seconds:
+        length = math.ceil(max(shot_seconds, elapsed) * 24) / 24
+        if elapsed > shot_seconds:
             overruns.append({"scene_id": scene.id, "speech_seconds": round(elapsed, 2),
-                             "clip_seconds": clip_seconds})
+                             "clip_seconds": shot_seconds})
         if shot.is_file():
             shot_files.append(shot)
             offset += length
             continue
-        audio_probe = subprocess.run(
-            [binary, "-hide_banner", "-i", clip.path],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=30, check=False,
-        )
-        native_audio = bool(re.search(r"Stream .*Audio:", audio_probe.stderr))
         args = ["-i", clip.path]
         if wavs:
             args += ["-f", "concat", "-safe", "0", "-i",

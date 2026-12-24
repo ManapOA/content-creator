@@ -8,6 +8,21 @@ from pathlib import Path
 from .models import LoreEntity, PipelineRun
 
 
+@contextmanager
+def studio_lock(database: Path) -> Iterator[None]:
+    """Hold a separate SQLite write lock for the lifetime of the worker."""
+    path = database.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(str(path) + ".lock", timeout=0)) as lock:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            raise RuntimeError("Эта база уже открыта другой студией. Остановите её.") from exc
+        yield
+
+
 class Repository:
     """Small durable store. JSON payloads keep the MVP schema flexible."""
 

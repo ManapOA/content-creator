@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     database_path: Path = Path("data/content_creator.db")
     asset_dir: Path = Path("data/assets")
     mode: Literal["mock", "live"] = "mock"
+    container_admin: bool = False
     studio_password: SecretStr = SecretStr("")
     max_qc_retries: int = Field(default=0, ge=0)
     scene_target_seconds: int = Field(default=70, ge=1)

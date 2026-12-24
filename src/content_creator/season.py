@@ -9,12 +9,14 @@ from pydantic import BaseModel, Field, field_validator
 
 from .errors import public_pipeline_error
 from .models import Artifact, DialogueLine, PipelineRun, RunStatus, new_id
+from .styles import AnimationStyle
 
 if TYPE_CHECKING:
     from .orchestrator import PipelineOrchestrator
 
 
 class CreateSeasonRequest(BaseModel):
+    animation_style: AnimationStyle = AnimationStyle.AUTO
     title: str = Field(min_length=1, max_length=200)
     source_text: str = Field(min_length=1, max_length=120_000)
     episode_count: int = Field(default=3, ge=1, le=12)
@@ -49,6 +51,7 @@ class SeasonOutline(BaseModel):
 
 
 class Season(BaseModel):
+    animation_style: AnimationStyle = AnimationStyle.AUTO
     id: str = Field(default_factory=lambda: new_id("season"))
     mode: Literal["mock", "live", "mixed"] | None = None
     title: str
@@ -173,7 +176,8 @@ class SeasonPipeline:
                         role="Series showrunner",
                         instructions=(
                             "Adapt this work faithfully into a continuous mini-series. Write a "
-                            "shared canon for characters, places, chronology and visual style. Give "
+                            "shared canon for characters, places, chronology and visual style. "
+                            "Follow animation_style when provided. Give "
                             "one outline in source order per supplied episode excerpt, including "
                             "the actual closing state of characters, wardrobe, props and locations. "
                             "Preserve names and source language. Do not invent events. "
@@ -183,6 +187,7 @@ class SeasonPipeline:
                             "If episode_sources is provided instead, keep those exact divisions."
                         ),
                         payload={
+                            "animation_style": season.animation_style.prompt,
                             "title": season.title, "episode_count": season.episode_count,
                             **({"source_blocks": dict(enumerate(blocks, 1))} if use_blocks
                                else {"episode_sources": sources}),
@@ -218,10 +223,12 @@ class SeasonPipeline:
                         id=run_id, season_id=season.id, project_id=season.id,
                         mode=self.pipeline.settings.mode,
                         title=episode.title, source_text=source,
+                        style_prompt=season.animation_style.prompt,
                     ))
                 if not run.plan_ready:
                     previous = season.outline[index - 1].closing_state if index else ""
                     self.pipeline.plan_run(run, {
+                        "animation_style": season.animation_style.prompt,
                         "series_bible": season.bible, "episode_number": index + 1,
                         "purpose": episode.purpose, "opening_state": previous,
                         "closing_state": episode.closing_state,
@@ -421,7 +428,7 @@ class SeasonPipeline:
                 run.artifacts.append(clip)
             run.media_phase = "quality"
             self.repository.save_run(run)
-            submitted = clip.metadata.get("submitted_visual_prompt", prompt)
+            submitted = clip.metadata.get("submitted_visual_prompt", clip.metadata.get("prompt", prompt))
             submitted_scene = shot.model_copy(update={"visual_prompt": submitted})
             issues = self.pipeline.quality.inspect(submitted_scene, clip)
             if issues:
