@@ -4,28 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Админ-панель · AI Content Studio</title>
+  <title>Настройки · Content Creator</title>
+  <link rel="stylesheet" href="/ui/theme.css">
   <link rel="stylesheet" href="/admin/admin.css">
+  <script src="/ui/forecast.js" defer></script>
   <script src="/admin/admin.js" defer></script>
 </head>
 <body>
-<header>
-  <div class="wrap line">
-    <a class="brand" href="/">
-      <svg width="27" height="27" viewBox="0 0 28 28" aria-hidden="true">
-        <rect x="1" y="1" width="26" height="26" rx="7" fill="currentColor"/>
-        <path d="M10 7.5 20.5 14 10 20.5z" fill="#101410"/>
-      </svg> AI Content Studio
-    </a>
-    <a href="/studio/seasons" class="back">← К сериалам</a>
-  </div>
+<header class="mast wrap">
+<a class="brand" href="/studio/seasons">Content Creator</a>
+<nav aria-label="Студия"><a href="/studio/seasons">Мини-сериалы</a><a href="/">Один выпуск</a><a href="/admin" aria-current="page">Настройки</a></nav>
 </header>
 <main class="wrap">
   <div class="line">
-    <h1>Админ-панель</h1>
+    <h1>Настройки</h1>
     <span id="mode" role="status">Подключение…</span>
   </div>
-  <nav aria-label="Разделы админ-панели">
+  <nav class="tabs" aria-label="Разделы админ-панели">
     <a href="#usage">Расходы</a><a href="#keys">Ключи</a><a href="#models">Генерация</a><a href="#limits">Лимиты</a>
   </nav>
   <p id="pending" class="notice" role="status" hidden></p>
@@ -88,8 +83,8 @@
       <div id="providers" class="panel"></div>
       <div class="panel block">
         <div class="line"><h2>Голос рассказчика</h2><a href="https://elevenlabs.io/app/voice-lab" target="_blank" rel="noreferrer">Выбрать голос ↗</a></div>
-        <label>ElevenLabs Voice ID<input name="ELEVENLABS_NARRATOR_VOICE_ID" spellcheck="false" autocomplete="off" placeholder="Вставьте Voice ID из My Voices"></label>
-        <p class="hint">Этим голосом говорят и персонажи без собственного Voice ID.</p>
+          <label>ElevenLabs Voice ID · необязательно<input name="ELEVENLABS_NARRATOR_VOICE_ID" spellcheck="false" autocomplete="off" placeholder="Автоматически · нейтральный голос"></label>
+          <p class="hint">Один рассказчик на весь сезон. Для персонажей студия подберёт другие голоса из вашей библиотеки. Ключу нужен доступ к чтению голосов и синтезу речи.</p>
       </div>
     </section>
     <section id="models" hidden aria-label="Генерация">
@@ -128,7 +123,7 @@
         </div>
         <div class="panel block">
           <label class="toggle"><input name="CC_ENABLE_AUDIO" type="checkbox">Озвучивать рассказчика и персонажей</label>
-          <p class="hint">ElevenLabs · Multilingual v2</p>
+            <p class="hint">ElevenLabs · Multilingual v2, для казахского — Eleven v3</p>
           <p class="hint"><a href="#keys">Настроить голос рассказчика →</a></p>
         </div>
       </div>
@@ -156,6 +151,11 @@
         <p class="hint" id="capacity"></p>
       </div>
     </section>
+    <div id="preview-cost" hidden>
+      <label>Серий для расчёта<input id="forecast-count" type="number" min="1" max="12" value="3"></label>
+      <label>Символов речи за сезон<input id="forecast-speech" type="number" min="0" value="0"></label>
+      <div id="forecast"></div>
+    </div>
     <p class="hint" id="overrides" hidden></p>
   </div>
   <aside id="actions" hidden>

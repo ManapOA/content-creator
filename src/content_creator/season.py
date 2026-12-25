@@ -5,8 +5,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Literal
 
+import httpx
 from pydantic import BaseModel, Field, field_validator
 
+from .casting import LANGUAGES, Language, cast
 from .errors import public_pipeline_error
 from .models import Artifact, DialogueLine, PipelineRun, RunStatus, new_id
 from .styles import AnimationStyle
@@ -16,6 +18,8 @@ if TYPE_CHECKING:
 
 
 class CreateSeasonRequest(BaseModel):
+    library_from: str = Field(default="", max_length=100)
+    language: Language = "source"
     animation_style: AnimationStyle = AnimationStyle.AUTO
     title: str = Field(min_length=1, max_length=200)
     source_text: str = Field(min_length=1, max_length=120_000)
@@ -46,11 +50,18 @@ class EpisodeOutline(BaseModel):
 
 
 class SeasonOutline(BaseModel):
+    art_direction: str = ""
     bible: str
     episodes: list[EpisodeOutline]
 
 
 class Season(BaseModel):
+    library_from: str = ""
+    library_id: str = ""
+    art_direction: str = ""
+    language: Language = "source"
+    translation_progress: list[str] = Field(default_factory=list)
+    cast_warning: str = ""
     animation_style: AnimationStyle = AnimationStyle.AUTO
     id: str = Field(default_factory=lambda: new_id("season"))
     mode: Literal["mock", "live", "mixed"] | None = None
@@ -63,6 +74,22 @@ class Season(BaseModel):
     planned_sources: list[str] = Field(default_factory=list)
     episode_ids: list[str] = Field(default_factory=list)
     error: str | None = None
+
+
+class Translation(BaseModel):
+    text: str = Field(min_length=1)
+
+
+def translation_chunks(text: str, limit: int = 8000) -> Iterator[str]:
+    while len(text) > limit:
+        cut = text.rfind("\n", limit // 2, limit)
+        if cut < 0:
+            cut = text.rfind(" ", limit // 2, limit)
+        cut = cut + 1 if cut >= 0 else limit
+        yield text[:cut]
+        text = text[cut:]
+    if text.strip():
+        yield text
 
 
 _EPISODE_SEPARATOR = re.compile(r"(?m)^[ \t]*---[ \t]*\r?$")
@@ -106,10 +133,7 @@ class SeasonPipeline:
         # Check every episode before resuming. A later episode can hold the only
         # evidence of a pending paid job, or a different generation mode.
         modes: set[Literal["mock", "live"]] = set()
-        for run_id in season.episode_ids:
-            run = self.repository.get_run(run_id)
-            if run is None:
-                continue
+        for run in self.repository.episode_runs(season.episode_ids):
             try:
                 mode = self.pipeline.run_mode(run)
             except ValueError:
@@ -150,7 +174,57 @@ class SeasonPipeline:
 
     def create(self, request: CreateSeasonRequest) -> Season:
         episode_sources(request.source_text, request.episode_count)
-        return self.save(Season(mode=self.pipeline.settings.mode, **request.model_dump()))
+        season = Season(mode=self.pipeline.settings.mode, **request.model_dump())
+        season.library_id = season.id
+        if request.library_from:
+            parent = self.get(request.library_from)
+            if not parent or parent.mode != season.mode or parent.status not in {
+                "planned", "preview_ready", "completed",
+            }:
+                raise ValueError("Выберите готовую библиотеку в текущем режиме студии.")
+            season.library_id = parent.library_id or parent.id
+            season.animation_style = parent.animation_style
+            season.art_direction = parent.art_direction
+            # Snapshot assignments, sharing only the immutable files on disk.
+            for entity in self.repository.get_lore(parent.id):
+                self.repository.upsert_lore(entity.model_copy(update={
+                    "id": new_id("lore"), "project_id": season.id, "inherited_from": parent.id,
+                }))
+        return self.save(season)
+
+    def library_context(self, season: Season) -> list[dict]:
+        return [e.model_dump(include={"kind", "name", "visual_anchor", "wardrobe", "expressions"})
+                for e in self.repository.get_lore(season.id) if e.kind != "narrator"]
+
+    def translate(self, season: Season, sources: list[str]) -> list[str]:
+        ai = self.pipeline.archivist.ai
+        if not ai or season.language == "source":
+            return sources
+        result = []
+        parts = season.translation_progress
+        index = 0
+        for source in sources:
+            start = index
+            for chunk in translation_chunks(source):
+                if index == len(parts):
+                    translation = ai.structured(
+                        role="Literary translator",
+                        instructions=(
+                            f"Translate the entire excerpt into {LANGUAGES[season.language]} "
+                            f"({season.language}). Do not summarize, omit or add events. "
+                            "Preserve paragraphs, dialogue, tone and consistent names. "
+                            "Use previous_translation only as context. Return only the translated excerpt."
+                        ),
+                        payload={"excerpt": chunk, "previous_translation": parts[-1][-800:] if parts else ""},
+                        output_type=Translation,
+                    )
+                    if not translation.text.strip():
+                        raise ValueError("Empty translation")
+                    parts.append(translation.text.strip())
+                    self.save(season)
+                index += 1
+            result.append("\n".join(parts[start:index]))
+        return result
 
     def plan(self, season_id: str) -> Season:
         season = self.get(season_id, for_update=True)
@@ -167,17 +241,22 @@ class SeasonPipeline:
             ai = self.pipeline.archivist.ai
             if not season.outline:
                 if ai:
+                    sources = self.translate(season, sources)
                     blocks = [part.strip() for part in re.split(r"\n\s*\n", season.source_text)
                               if part.strip()]
                     has_boundaries = (_EPISODE_SEPARATOR.search(season.source_text)
                                       or _CHAPTER_START.search(season.source_text))
-                    use_blocks = not has_boundaries and season.episode_count <= len(blocks) <= 200
+                    use_blocks = (season.language == "source" and not has_boundaries
+                                  and season.episode_count <= len(blocks) <= 200)
                     outline = ai.structured(
                         role="Series showrunner",
                         instructions=(
                             "Adapt this work faithfully into a continuous mini-series. Write a "
                             "shared canon for characters, places, chronology and visual style. "
-                            "Follow animation_style when provided. Give "
+                            "Follow animation_style when provided. Describe a single consistent "
+                            "art_direction in English (medium, palette, line work, lighting). "
+                            "Use exact library names and identity traits for matching characters "
+                            "and places, but never add unrelated library items to the story. Give "
                             "one outline in source order per supplied episode excerpt, including "
                             "the actual closing state of characters, wardrobe, props and locations. "
                             "Preserve names and source language. Do not invent events. "
@@ -187,7 +266,9 @@ class SeasonPipeline:
                             "If episode_sources is provided instead, keep those exact divisions."
                         ),
                         payload={
-                            "animation_style": season.animation_style.prompt,
+                            "language": LANGUAGES[season.language],
+                            "animation_style": season.art_direction or season.animation_style.prompt,
+                            "library": self.library_context(season),
                             "title": season.title, "episode_count": season.episode_count,
                             **({"source_blocks": dict(enumerate(blocks, 1))} if use_blocks
                                else {"episode_sources": sources}),
@@ -208,9 +289,12 @@ class SeasonPipeline:
                         if start != len(blocks):
                             raise ValueError("Invalid episode boundaries. Use explicit --- separators.")
                     season.bible, season.outline = outline.bible, outline.episodes
+                    if not season.art_direction:
+                        season.art_direction = outline.art_direction
                 else:
                     season.outline = _mock_outline(sources)
                 season.planned_sources = sources
+                season.translation_progress.clear()
                 season.episode_ids = [new_id("run") for _ in sources]
                 self.save(season)
 
@@ -221,24 +305,48 @@ class SeasonPipeline:
                 if not run:
                     run = self.repository.save_run(PipelineRun(
                         id=run_id, season_id=season.id, project_id=season.id,
+                        library_id=season.library_id or season.id,
                         mode=self.pipeline.settings.mode,
                         title=episode.title, source_text=source,
-                        style_prompt=season.animation_style.prompt,
+                        language=season.language,
+                        style_prompt=". ".join(filter(None, [season.animation_style.prompt,
+                                                             season.art_direction])),
                     ))
                 if not run.plan_ready:
                     previous = season.outline[index - 1].closing_state if index else ""
                     self.pipeline.plan_run(run, {
-                        "animation_style": season.animation_style.prompt,
+                        "language": LANGUAGES[season.language],
+                        "animation_style": run.style_prompt,
+                        "library": self.library_context(season),
                         "series_bible": season.bible, "episode_number": index + 1,
                         "purpose": episode.purpose, "opening_state": previous,
                         "closing_state": episode.closing_state,
                     })
+            try:
+                self.prepare_voices(season)
+            except (ValueError, httpx.HTTPError) as error:
+                # Keep the script downloadable even if the voice catalog is unavailable.
+                season.cast_warning = public_pipeline_error(error)
             season.status = "planned"
         except Exception as error:
             season.status, season.error = "plan_failed", public_pipeline_error(error)
             self.save(season)
             raise
         return self.save(season)
+
+    def prepare_voices(self, season: Season) -> None:
+        settings = self.pipeline.settings
+        if settings.enable_audio and settings.enable_video:
+            runs = self.repository.episode_runs(season.episode_ids)
+            speakers = [line.character for run in runs for scene in run.scenes for line in scene.dialogue]
+            try:
+                cast(self.repository, settings, season.id, speakers, season.language)
+            except Exception as error:
+                if season.status != "planning":
+                    season.cast_warning = public_pipeline_error(error)
+                    self.save(season)
+                raise
+            season.cast_warning = ""
 
     def edit_shot(self, season_id: str, run_id: str, shot_id: str,
                   edit: EditShotRequest) -> PipelineRun:
@@ -279,6 +387,7 @@ class SeasonPipeline:
             raise ValueError("Plan the season before creating an animatic")
         if not self.pipeline.settings.enable_video:
             raise ValueError("Enable video to prepare storyboard images")
+        self.prepare_voices(season)
         season.status, season.error = "previewing", None
         self.save(season)
         try:
@@ -304,6 +413,7 @@ class SeasonPipeline:
             raise ValueError("Plan the season before rendering")
         if not self.pipeline.settings.enable_video:
             raise ValueError("Enable video to render the season")
+        self.prepare_voices(season)
         season.status, season.error = "rendering", None
         self.save(season)
         try:
@@ -430,7 +540,7 @@ class SeasonPipeline:
             self.repository.save_run(run)
             submitted = clip.metadata.get("submitted_visual_prompt", clip.metadata.get("prompt", prompt))
             submitted_scene = shot.model_copy(update={"visual_prompt": submitted})
-            issues = self.pipeline.quality.inspect(submitted_scene, clip)
+            issues = self.pipeline.quality.inspect(submitted_scene, clip, self.pipeline.references(run, shot))
             if issues:
                 clip.metadata.update(qc="rejected", issues=[issue.model_dump() for issue in issues])
                 raise RuntimeError("Новый дубль не прошёл проверку. Текущий монтаж доступен.")

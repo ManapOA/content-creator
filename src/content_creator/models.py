@@ -64,7 +64,12 @@ class LoreEntity(BaseModel):
     kind: str
     description: str
     visual_anchor: str
+    wardrobe: str = ""
+    expressions: str = ""
+    inherited_from: str = ""
     voice_id: str | None = None
+    voice_name: str = ""
+    voice_description: str = ""
     reference_assets: list[str] = Field(default_factory=list)
 
 
@@ -84,6 +89,8 @@ class LoreCandidate(BaseModel):
     description: str
     visual_anchor: str
     voice_description: str = ""
+    wardrobe: str = ""
+    expressions: str = ""
 
 
 class LoreResult(BaseModel):
@@ -127,6 +134,8 @@ class FalClipAttempt(BaseModel):
 
 
 class PipelineRun(BaseModel):
+    library_id: str = ""
+    language: str = "source"
     style_prompt: str = ""
     id: str = Field(default_factory=lambda: new_id("run"))
     mode: Literal["mock", "live"] | None = None

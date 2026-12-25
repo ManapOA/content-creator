@@ -3,6 +3,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from hashlib import sha256
+from pathlib import Path
 from threading import RLock
 from typing import Literal
 
@@ -14,8 +15,10 @@ from fastapi.responses import (
     PlainTextResponse,
     RedirectResponse,
 )
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import __version__
 from .access import READ_METHODS, studio_access
 from .admin import admin_router
 from .config import Settings
@@ -31,6 +34,7 @@ from .season import (
 )
 from .season_ui import SEASON_HTML
 from .storage import studio_lock
+from .usage import SPEECH_PER_THOUSAND, VIDEO_RATES
 
 settings = Settings()
 orchestrator = PipelineOrchestrator(settings)
@@ -53,7 +57,8 @@ async def lifespan(app: FastAPI):
                 wait(pending)
 
 
-app = FastAPI(lifespan=lifespan, title="Content Creator Pipeline", version="0.1.2")
+app = FastAPI(lifespan=lifespan, title="Content Creator Pipeline", version=__version__)
+app.mount("/ui", StaticFiles(directory=Path(__file__).with_name("ui")), name="ui")
 app.include_router(admin_router(lambda: settings))
 
 
@@ -76,13 +81,14 @@ async def protect_studio(request: Request, call_next: Callable):
     if request.url.path.startswith("/admin"):
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-            "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            "font-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         )
         response.headers["Referrer-Policy"] = "no-referrer"
     elif request.url.path in {"/", "/studio/seasons"}:
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self' 'unsafe-inline'; "
             "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; "
+            "media-src 'self' https://storage.googleapis.com https://*.elevenlabs.io; "
             "base-uri 'none'; form-action 'self'"
         )
     return response
@@ -92,19 +98,19 @@ def studio_page(template: str) -> str:
     live = settings.mode == "live"
     notice = (
         "LIVE · GPT-6.3 Astra · Планирование и генерация используют платные API."
-        if live else "MOCK · Без платных запросов."
+        if live else "Тестовый режим · Без списаний"
     )
     if not live and settings.enable_video:
-        notice += " Вместо видео создаются JSON-файлы."
+        notice = "Тестовый режим · Без списаний и генерации видео"
     if not settings.enable_video:
-        notice += " Генерация видео отключена (CC_ENABLE_VIDEO=false)."
+        notice += " · Видео отключено"
     elif live:
         notice += (
             f" Лимит видео на эпизод с повторами — {settings.max_video_seconds} с."
             f" На ручные дубли отдельно — {settings.max_manual_video_seconds} с."
         )
     if not settings.enable_audio:
-        notice += " Озвучка отключена."
+        notice += " · Озвучка отключена"
     return template.replace("{{MODE}}", "live" if live else "mock").replace("{{NOTICE}}", notice)
 
 
@@ -135,10 +141,7 @@ def studio_season(season_id: str) -> dict:
     with jobs_lock:
         busy = season_id in active_jobs
     runs = []
-    for run_id in season.episode_ids:
-        run = orchestrator.repository.get_run(run_id)
-        if run is None:
-            continue
+    for run in orchestrator.repository.episode_runs(season.episode_ids):
         view = run.model_dump(mode="json", include={
             "id", "title", "stage", "status", "approved", "media_phase",
             "active_shot_id", "scenes", "error", "manual_video_seconds",
@@ -157,12 +160,15 @@ def studio_season(season_id: str) -> dict:
             if artifact.kind in {"video_clip", "animatic", "final_video"}
         ]
         runs.append(view)
-    return {"season": season.model_dump(mode="json", exclude={"source_text", "planned_sources"}),
+    return {"season": season.model_dump(mode="json", exclude={"source_text", "planned_sources",
+                                                             "translation_progress"}),
             "episodes": runs, "busy": busy, "style_label": season.animation_style.label,
             "enable_video": settings.enable_video,
             "enable_audio": settings.enable_audio,
             "manual_budget": settings.max_manual_video_seconds,
-            "clip_seconds": settings.video_clip_seconds}
+            "clip_seconds": settings.video_clip_seconds,
+            "speech_kzt": SPEECH_PER_THOUSAND * settings.usd_kzt / 1000 if settings.enable_audio else 0,
+            "clip_kzt": VIDEO_RATES[settings.fal_resolution] * settings.video_clip_seconds * settings.usd_kzt}
 
 
 def require_season_mode(season: Season) -> None:
@@ -198,7 +204,7 @@ def create_season(request: CreateSeasonRequest) -> Season:
 
 
 @app.get("/seasons", response_model=list[Season],
-         response_model_exclude={"__all__": {"source_text", "planned_sources"}})
+         response_model_exclude={"__all__": {"source_text", "planned_sources", "translation_progress"}})
 def list_seasons() -> list[Season]:
     return [Season.model_validate_json(payload) for payload in orchestrator.repository.list_seasons()]
 
@@ -217,18 +223,25 @@ def script_download(text: str, filename: str) -> PlainTextResponse:
     )
 
 
+@app.get("/seasons/{season_id}/translation.txt", response_class=PlainTextResponse)
+def download_translation(season_id: str) -> PlainTextResponse:
+    season = get_season(season_id)
+    if season.mode != "live" or season.language == "source" or not season.planned_sources:
+        raise HTTPException(status_code=404, detail="Перевод недоступен")
+    return script_download("\n\n---\n\n".join(season.planned_sources), f"{season.id}-{season.language}.txt")
+
+
 @app.get("/seasons/{season_id}/script.txt", response_class=PlainTextResponse)
 def download_season_script(season_id: str) -> PlainTextResponse:
     season = get_season(season_id)
     if (len(season.episode_ids) != season.episode_count
             or len(season.outline) != season.episode_count):
         raise HTTPException(status_code=409, detail="План сезона ещё не готов")
-    episodes = []
-    for run_id in season.episode_ids:
-        run = orchestrator.repository.get_run(run_id)
-        if run is None or run.season_id != season.id or not run.plan_ready:
-            raise HTTPException(status_code=409, detail="План сезона ещё не готов")
-        episodes.append(run)
+    episodes = orchestrator.repository.episode_runs(season.episode_ids)
+    if len(episodes) != season.episode_count or any(
+        run.season_id != season.id or not run.plan_ready for run in episodes
+    ):
+        raise HTTPException(status_code=409, detail="План сезона ещё не готов")
     lore = orchestrator.repository.get_lore(season.id)
     return script_download(season_script(season, episodes, lore), f"{season.id}.txt")
 
@@ -454,6 +467,38 @@ def get_lore(project_id: str):
     return orchestrator.repository.get_lore(project_id)
 
 
+@app.get("/studio/seasons/{season_id}/library", include_in_schema=False)
+def season_library(season_id: str):
+    season = get_season(season_id)
+
+    def preview(path: str) -> str | None:
+        file = Path(path)
+        if file.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or not file.is_file():
+            return None
+        if file.resolve().parent.parent != settings.asset_dir.resolve():
+            return None
+        return f"/assets/{file.parent.name}/{file.name}"
+
+    entities = []
+    for entity in get_lore(season.id):
+        if entity.kind not in {"character", "location"}:
+            continue
+        info = entity.model_dump(exclude={"reference_assets", "voice_id"})
+        info["image"] = next((url for p in entity.reference_assets if (url := preview(p))), None)
+        entities.append(info)
+    frames = []
+    for index, run in enumerate(orchestrator.repository.episode_runs(season.episode_ids), 1):
+        shots = {s.id: s for s in run.scenes}
+        for art in run.artifacts:
+            if art.kind not in {"shot_frame", "shot_end"} or art.scene_id not in shots:
+                continue
+            shot = shots[art.scene_id]
+            frames.append({"episode": index, "shot": shot.ordinal, "location": shot.location,
+                           "continuity": shot.continuity, "ending": art.kind == "shot_end",
+                           "reused": bool(art.metadata.get("reused")), "image": preview(art.path)})
+    return {"entities": entities, "frames": frames}
+
+
 @app.patch("/projects/{project_id}/lore/{lore_id}/voice")
 def assign_voice(project_id: str, lore_id: str, assignment: VoiceAssignment):
     with jobs_lock:
@@ -462,7 +507,12 @@ def assign_voice(project_id: str, lore_id: str, assignment: VoiceAssignment):
         season = seasons.get(project_id)
         if season is not None:
             require_season_mode(season)
-        entity = orchestrator.repository.assign_voice(project_id, lore_id, assignment.voice_id)
+            if season.status != "planned":
+                raise HTTPException(409, detail="Голоса меняются до начала озвучки.")
+        try:
+            entity = orchestrator.repository.assign_voice(project_id, lore_id, assignment.voice_id)
+        except ValueError as error:
+            raise HTTPException(409, detail=str(error)) from error
     if not entity:
         raise HTTPException(status_code=404, detail="Lore entity not found")
     return entity
@@ -470,24 +520,32 @@ def assign_voice(project_id: str, lore_id: str, assignment: VoiceAssignment):
 
 DASHBOARD_HTML = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>AI Content Studio</title><style>
-:root{color-scheme:dark;--bg:#0e0f13;--card:#191b22;--muted:#9499a8;--accent:#a7f36b}
-*:focus-visible{outline:2px solid #a7f36b;outline-offset:3px}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f5f6f8;font:15px system-ui}
-main{max-width:1100px;margin:auto;padding:32px 20px}h1{font-size:34px;margin:0 0 8px}.muted{color:var(--muted)}
-.grid{display:grid;grid-template-columns:1.1fr .9fr;gap:20px;margin-top:24px}.card{background:var(--card);border:1px solid #292c35;border-radius:16px;padding:20px}
-input,textarea{width:100%;background:#101218;color:white;border:1px solid #343844;border-radius:9px;padding:11px;margin:6px 0 14px}textarea{min-height:330px;resize:vertical}
-button{background:var(--accent);color:#13200b;border:0;border-radius:9px;padding:11px 18px;font-weight:700;cursor:pointer}.run{border-bottom:1px solid #30333d;padding:12px 0}.run:last-child{border:0}.tag{font-size:12px;background:#292d38;border-radius:20px;padding:4px 8px}.completed{color:var(--accent)}.failed{color:#ff7777}
-progress{width:100%;accent-color:var(--accent)}a{color:var(--accent)}@media(max-width:750px){.grid{grid-template-columns:1fr}}
-#mode{color:var(--accent)}#mode[data-mode="live"]{color:#ffc46b}#diag{overflow-wrap:anywhere}
-</style></head><body><main><h1>AI Content Studio</h1><p><a href="/studio/seasons">Мини-сериалы</a> · <a href="/admin">Админ-панель</a></p><div class="muted">Локальный конвейер: сценарий → лор → фокус-группа → голос → видео → QC → монтаж</div>
-<p id="mode" data-mode="{{MODE}}" role="status">{{NOTICE}}</p>
-<div id="diag" class="card" style="margin-top:20px">Проверяю конфигурацию…</div><div class="grid"><section class="card"><h2>Новый выпуск</h2>
-<form method="post" action="/studio/runs?studio_mode={{MODE}}"><label>Проект</label><input name="project_id" maxlength="120" value="default" required><label>Название</label><input name="title" maxlength="200" placeholder="Глава 1" required>
-<label>Исходный текст</label><textarea name="source_text" maxlength="120000" placeholder="Вставьте главу или рассказ…" required></textarea><button>Запустить агентов</button></form></section>
-<section class="card"><h2>Запуски</h2><div id="runs">Загрузка…</div></section></div></main>
+<title>Один выпуск · Content Creator</title>
+<link rel="stylesheet" href="/ui/theme.css">
+<link rel="stylesheet" href="/ui/studio.css">
+</head><body>
+<header class="mast wrap">
+<a class="brand" href="/studio/seasons">Content Creator</a>
+<nav aria-label="Студия"><a href="/studio/seasons">Мини-сериалы</a><a href="/" aria-current="page">Один выпуск</a><a href="/admin">Настройки</a></nav>
+</header>
+<main class="wrap">
+<div class="hero"><div><h1>Один <em>выпуск</em></h1>
+<p id="mode" data-mode="{{MODE}}" role="status">{{NOTICE}}</p></div>
+<img src="/ui/frames.svg" alt="" width="540" height="194"></div>
+<div class="grid"><section><h2>Новый выпуск</h2>
+<form method="post" action="/studio/runs?studio_mode={{MODE}}">
+<label>Проект<input name="project_id" maxlength="120" value="default" required></label>
+<label>Название<input name="title" maxlength="200" placeholder="Глава 1" required></label>
+<label>Исходный текст<textarea name="source_text" maxlength="120000" placeholder="Вставьте главу или рассказ…" required></textarea></label>
+<button>Создать выпуск →</button></form></section>
+<section><h2>История запусков</h2><div id="runs">Загрузка…</div>
+<details><summary>Проверить подключение сервисов</summary><div id="diag">Проверяю настройки…</div></details></section></div></main>
 <script>
 const escapeHtml=value=>String(value).replace(/[&<>"']/g,c=>({38:"&amp;",60:"&lt;",62:"&gt;",34:"&quot;",39:"&#39;"}[c.charCodeAt(0)]));
-const stages=['ingest','storyboard','lore','focus_group','audio','video','quality','edit','complete'];
+const steps={ingest:'Подготовка',storyboard:'Раскадровка',lore:'Персонажи',focus_group:'Проверка сценария',
+  audio:'Озвучка',video:'Видео',quality:'Проверка кадров',edit:'Монтаж',complete:'Завершено'};
+const stages=Object.keys(steps);
+const statuses={pending:'В очереди',running:'В работе',completed:'Готово',failed:'Ошибка'};
 async function refresh(){let [d,r]=await Promise.all([fetch('/diagnostics').then(x=>x.json()),fetch('/runs').then(x=>x.json())]);
 const notice=document.querySelector('#mode');
 if (d.mode!==notice.dataset.mode){
@@ -511,12 +569,13 @@ document.querySelector('#runs').innerHTML=r.length?r.map(x=>{
   const filename=final?.path.replaceAll(String.fromCharCode(92),'/').split('/').pop();
   const link=filename?`<a href="/assets/${encodeURIComponent(x.id)}/${encodeURIComponent(filename)}" target="_blank">Открыть результат</a>`:'';
   return `<div class="run"><b>${escapeHtml(x.title)}</b>
-    <span class="tag ${x.status}">${x.status}</span>
-    <div class="muted">${x.stage} · ${x.scenes.length} сцен</div>
+    <span class="tag ${x.status}">${statuses[x.status]}</span>
+    <div class="muted">${steps[x.stage]} · Сцен: ${x.scenes.length}</div>
     <progress max="100" value="${p}"></progress>
     ${x.error?`<div class="failed">${escapeHtml(x.error)}</div>`:''}${link}
     ${x.plan_ready?`<a href="/runs/${encodeURIComponent(x.id)}/script.txt">Сценарий TXT</a>`:''}</div>`;
 }).join(''):'Запусков пока нет';
 }
-refresh();setInterval(refresh,3000);
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
 </script></body></html>"""

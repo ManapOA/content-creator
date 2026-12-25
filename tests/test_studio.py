@@ -22,6 +22,34 @@ def plan(app, **options):
     return app.plan(app.create(request).id)
 
 
+def test_episode_batch_preserves_order_and_skips_missing(tmp_path):
+    pipeline = studio(tmp_path).pipeline
+    ids = [pipeline.create_run("season", str(i), "Text").id for i in range(12)]
+    repo = pipeline.repository
+    assert repo.episode_runs([]) == []
+    runs = repo.episode_runs([*reversed(ids), "missing"])
+    assert [run.id for run in runs] == ids[::-1]
+
+
+def test_example_settings_match_defaults(monkeypatch):
+    from dotenv import dotenv_values
+
+    path = Path(__file__).resolve().parents[1] / ".env.example"
+    names = set()
+    for name, field in Settings.model_fields.items():
+        alias = field.validation_alias
+        if alias is None:
+            keys = ["CC_" + name.upper()]
+        else:
+            keys = [alias] if isinstance(alias, str) else alias.choices
+        for key in keys:
+            monkeypatch.delenv(key, raising=False)
+        if name != "container_admin":  # Set only by compose.yaml.
+            names.add(keys[0])
+    assert set(dotenv_values(path)) == names
+    assert Settings(_env_file=path) == Settings(_env_file=None)
+
+
 def test_resume_with_audio(tmp_path):
     app = studio(tmp_path, enable_audio=False)
     season = plan(app)
@@ -135,9 +163,26 @@ def test_http_styles_and_container_admin(tmp_path, monkeypatch):
     with TestClient(app, base_url="http://localhost:8000", client=("172.18.0.1", 5000)) as c:
         assert c.get("/admin").status_code == 401
         c.auth = ("operator", "local-test-password")
-        assert c.get("/admin").status_code == 200
+        admin = c.get("/admin")
+        assert admin.status_code == 200
+        assert "font-src 'self'" in admin.headers["content-security-policy"]
+        for asset in ("theme.css", "studio.css", "forecast.js", "frames.svg", "oswald-cyrillic-700-normal.woff2",
+                      "manrope-cyrillic-500-normal.woff2"):
+            assert c.get("/ui/" + asset).status_code == 200
+        assert c.get("/admin/api/forecast").status_code == 403
+        headers = {"X-Studio-Admin": "1"}
+        forecast = c.get("/admin/api/forecast", headers=headers).json()
+        assert forecast["settings"]["mode"] == "mock"
+        assert not any("key" in key or "password" in key for key in forecast["settings"])
+        assert forecast["spent"] == 0
+        from content_creator.usage import record_video
+        record_video(settings, "test-clip", 5, "768P")
+        updated = c.get("/admin/api/forecast", headers=headers).json()
+        assert updated["spent"] == 5 * forecast["rates"]["768p"]
         assert c.get("/admin", headers={"Forwarded": "for=localhost"}).status_code == 403
-        assert c.get("/studio/seasons").text.count("<option ") == 13
+        page = c.get("/studio/seasons").text
+        assert page.split('name="animation_style">')[1].split("</select>")[0].count("<option ") == 13
+        assert '<option value="kk">Казахский</option>' in page
         data = {"title": "Season", "source_text": "Sunrise.", "episode_count": 1}
         assert c.post("/seasons", json={**data, "animation_style": "unknown"}).status_code == 422
         assert c.post("/seasons", json=data).json()["animation_style"] == "auto"

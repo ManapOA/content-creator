@@ -50,6 +50,10 @@ class Repository:
                 CREATE TABLE IF NOT EXISTS seasons (
                     id TEXT PRIMARY KEY, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS frame_cache (
+                    library_id TEXT NOT NULL, fingerprint TEXT NOT NULL, path TEXT NOT NULL,
+                    PRIMARY KEY(library_id, fingerprint)
+                );
                 CREATE TABLE IF NOT EXISTS lore (
                     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL,
                     kind TEXT NOT NULL, payload TEXT NOT NULL,
@@ -57,6 +61,16 @@ class Repository:
                 );
                 """
             )
+
+    def cached_frame(self, library: str, fingerprint: str) -> str | None:
+        with self._connect() as con:
+            row = con.execute("SELECT path FROM frame_cache WHERE library_id=? AND fingerprint=?",
+                              (library, fingerprint)).fetchone()
+        return row["path"] if row else None
+
+    def remember_frame(self, library: str, fingerprint: str, path: str) -> None:
+        with self._connect() as con:
+            con.execute("INSERT OR REPLACE INTO frame_cache VALUES (?,?,?)", (library, fingerprint, path))
 
     def save_run(self, run: PipelineRun) -> PipelineRun:
         run.updated_at = datetime.now(UTC)
@@ -74,6 +88,18 @@ class Repository:
         with self._connect() as con:
             row = con.execute("SELECT payload FROM runs WHERE id = ?", (run_id,)).fetchone()
         return PipelineRun.model_validate_json(row["payload"]) if row else None
+
+    def episode_runs(self, run_ids: list[str]) -> list[PipelineRun]:
+        """Load one season in episode order. Missing runs are skipped during planning."""
+        if not run_ids:
+            return []
+        with self._connect() as con:
+            rows = con.execute(
+                """SELECT r.payload FROM json_each(?) AS episode
+                   JOIN runs AS r ON r.id = episode.value ORDER BY episode.key""",
+                (json.dumps(run_ids),),
+            ).fetchall()
+        return [PipelineRun.model_validate_json(row["payload"]) for row in rows]
 
     def list_runs(self) -> list[PipelineRun]:
         with self._connect() as con:
@@ -98,7 +124,7 @@ class Repository:
     def get_lore(self, project_id: str) -> list[LoreEntity]:
         with self._connect() as con:
             rows = con.execute("SELECT payload FROM lore WHERE project_id=?", (project_id,)).fetchall()
-        return [LoreEntity.model_validate(json.loads(row["payload"])) for row in rows]
+        return [LoreEntity.model_validate_json(row["payload"]) for row in rows]
 
     def assign_voice(self, project_id: str, lore_id: str, voice_id: str) -> LoreEntity | None:
         with self._connect() as con:
@@ -108,7 +134,12 @@ class Repository:
         if not row:
             return None
         entity = LoreEntity.model_validate_json(row["payload"])
+        if entity.kind not in {"narrator", "character"}:
+            raise ValueError("Голос можно назначить только персонажу или рассказчику.")
+        if any(e.id != lore_id and e.voice_id == voice_id for e in self.get_lore(project_id)):
+            raise ValueError("Этот голос уже назначен другой роли.")
         entity.voice_id = voice_id
+        entity.voice_name = ""
         return self.upsert_lore(entity)
 
     def save_season(self, season_id: str, payload: str) -> None:

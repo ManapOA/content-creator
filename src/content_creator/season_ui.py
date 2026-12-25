@@ -1,63 +1,63 @@
+from .casting import LANGUAGES
 from .styles import AnimationStyle
 
 SEASON_HTML = r"""<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Мини-сериалы | AI Content Studio</title>
-<style>
-*{box-sizing:border-box}
-:focus-visible{outline:2px solid #a7f36b;outline-offset:3px}
-body{background:#101217;color:#f3f4f6;font:16px/1.5 system-ui;margin:0;overflow-wrap:anywhere}
-main{max-width:900px;margin:auto;padding:32px 20px}
-section,article{background:#16191f;padding:20px;border:1px solid #363945;border-radius:14px;margin:16px 0}
-h2{margin-top:0}
-.fields{display:grid;grid-template-columns:minmax(0,1fr) 160px;gap:16px}
-.hint{font-size:14px;color:#b6bfcc;margin:4px 0 16px}
-.summary{font-variant-numeric:tabular-nums;color:#d7dfeb}
-@media(max-width:520px){.fields{display:block}main{padding:20px 12px}section,article{padding:14px}}
-input,textarea,select{display:block;width:100%;padding:10px;margin:5px 0 14px;
-background:#101217;color:inherit;border:1px solid #494d5a;border-radius:6px;font:inherit}
-input[type=file]::file-selector-button{cursor:pointer;background:#292e3a;color:inherit;
-border:1px solid #494d5a;border-radius:5px;padding:5px 9px;margin-right:10px}
-textarea{min-height:180px;resize:vertical}
-#new-season textarea{margin-bottom:0}
-button{cursor:pointer;background:#a7f36b;color:#15210b;border:0;border-radius:6px;
-padding:10px 14px;font:inherit;font-weight:600;margin:4px 8px 4px 0}
-button:disabled{opacity:.5;cursor:wait}
-a{color:#a7f36b;margin-right:12px;display:inline-block;text-underline-offset:3px}
-article>a{margin-block:10px}
-summary{cursor:pointer;margin:10px 0}
-p{white-space:pre-wrap;overflow-wrap:anywhere}
-#mode{color:#a7f36b}
-#mode[data-mode="live"]{color:#ffc46b}
-#error,.error{color:#ff9d9d}
-progress{width:100%;accent-color:#a7f36b;max-width:520px}
-.shot{padding:12px 0;border-top:1px solid #363945}
-button.secondary{background:#292e3a;color:#f3f4f6;border:1px solid #494d5a}
-dialog{width:min(720px,calc(100% - 24px));background:#181c25;color:inherit;
-border:1px solid #494d5a;border-radius:14px;padding:16px}
-dialog::backdrop{background:#000b}
-video{display:block;width:100%;max-height:72vh;background:#000;margin:12px 0}
-</style></head><body><main>
-<a href="/">AI Content Studio</a><a href="/admin">Админ-панель</a><h1>Мини-сериалы</h1>
-<p id="mode" data-mode="{{MODE}}" role="status">{{NOTICE}}</p>
-<section>
-<form id="new-season">
-<div class="fields">
-<label>Название<input name="title" maxlength="200" required></label>
-<label>Количество серий<input name="episode_count" type="number" min="1" max="12" value="3" required></label>
+<title>Мини-сериалы · Content Creator</title>
+<link rel="stylesheet" href="/ui/theme.css">
+<link rel="stylesheet" href="/ui/studio.css">
+<script src="/ui/forecast.js"></script>
+</head><body>
+<header class="mast wrap">
+<a class="brand" href="/studio/seasons">Content Creator</a>
+<nav aria-label="Студия"><a href="/studio/seasons" aria-current="page">Мини-сериалы</a><a href="/">Один выпуск</a><a href="/admin">Настройки</a></nav>
+</header>
+<main class="wrap">
+<div class="hero">
+<div><h1>Мини-<em>сериалы</em></h1>
+<p id="mode" data-mode="{{MODE}}" role="status">{{NOTICE}}</p></div>
+<img src="/ui/frames.svg" alt="" width="540" height="194">
 </div>
+<section aria-label="Новый сезон">
+<form id="new-season">
+<div class="setup">
+<h2><span>01</span> Параметры сезона</h2>
+<label>Название<input name="title" maxlength="200" placeholder="Например, Последний поезд" required></label>
+<div class="fields">
 <label>Стиль анимации<select name="animation_style">{{STYLES}}</select></label>
-<p class="hint">Один стиль для всех серий, от первых кадров до повторных дублей.</p>
-<label for="story">Исходный текст</label>
-<p class="hint" id="import-help">Вставьте текст вручную или выберите TXT в кодировке UTF-8. Файл заменит текст в поле ниже. Можно внести правки. В работу уйдёт только содержимое поля.</p>
-<input type="file" id="source-file" aria-label="Заполнить поле из TXT" accept=".txt,text/plain" aria-describedby="import-help">
+<label>Серий<input name="episode_count" type="number" min="1" max="12" value="3" required></label>
+</div>
+<label class="language">Язык выпуска<select name="language" aria-describedby="language-help">{{LANGUAGES}}</select></label>
+<p class="hint" id="language-help"></p>
+<div id="inherit" hidden>
+<label class="language">Библиотека сезона<select name="library_from">
+<option value="">Новая история</option></select></label>
+<p class="hint">Выберите предыдущий сезон, чтобы сохранить стиль, образы, голоса и локации.</p>
+</div>
+</div>
+<div class="story">
+<div class="row">
+<h2><label for="story"><span>02</span> Рассказ</label></h2>
+<label class="upload"><input type="file" id="source-file" accept=".txt,text/plain" aria-describedby="import-help">
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 11V2m-4 4 4-4 4 4M2 10v4h12v-4"/></svg>Загрузить TXT</label>
+</div>
 <textarea id="story" name="source_text" maxlength="120000" required
-  aria-describedby="import-help source-help" placeholder="Вставьте рассказ или выберите TXT выше"></textarea>
-<p class="hint" id="source-help"><span id="source-count">0</span> / 120 000 символов · Для ручного деления на серии поставьте --- на отдельной строке.</p>
-<button>Спланировать сезон</button>
+  aria-describedby="import-help source-help" placeholder="Вставьте текст рассказа или загрузите файл…"></textarea>
+<div class="row hint"><span id="import-help">Файл UTF-8 заменит текст в поле.</span>
+<span class="counter"><span id="source-count">0</span> / 120 000</span></div>
+</div>
+<div id="forecast"></div>
+<div class="submit-row">
+<p id="source-help">Чтобы разделить серии вручную, поставьте <code>---</code> на отдельной строке.</p>
+<button type="submit">Спланировать сезон <span aria-hidden="true">→</span></button>
+</div>
 </form>
 <p id="error" role="alert"></p></section>
+<section class="library" id="library" tabindex="-1" aria-labelledby="library-heading">
+<h2 id="library-heading">Мои сезоны <span id="total"></span></h2>
+<p id="empty" class="hint" hidden>Здесь появятся раскадровки, сценарии и готовые серии.</p>
 <div id="seasons"></div>
+</section>
 </main>
 <dialog id="player-dialog"><h2 id="player-title"></h2>
 <video id="player" controls controlslist="nodownload" playsinline preload="none"></video>
@@ -66,14 +66,38 @@ video{display:block;width:100%;max-height:72vh;background:#000;margin:12px 0}
 const form = document.querySelector('#new-season');
 const modeNotice = document.querySelector('#mode');
 const studioMode = modeNotice.dataset.mode;
+const language = form.elements.language;
+function languageHint() {
+  document.querySelector('#language-help').textContent = language.value === 'source'
+    ? 'Сценарий и речь на языке рассказа. Для казахской озвучки выберите «Казахский».'
+    : studioMode === 'mock' ? 'В MOCK перевод и озвучка не выполняются.'
+    : 'OpenAI переведёт рассказ до планирования. Перевод оплачивается отдельно.' +
+      (language.value === 'kk' ? ' Для речи используется Eleven v3.' : '');
+}
+language.addEventListener('change', languageHint);
+languageHint();
 const error = document.querySelector('#error');
 const feed = document.querySelector('#seasons');
 const dialog = document.querySelector('#player-dialog');
 const player = document.querySelector('#player');
 const source = form.elements.source_text;
 const count = document.querySelector('#source-count');
+const episodeCount = form.elements.episode_count;
+const parentSeason = form.elements.library_from;
+const style = form.elements.animation_style;
+function inheritStyle() {
+  style.disabled = !!parentSeason.value;
+  if (style.disabled) style.value = parentSeason.selectedOptions[0].dataset.style;
+}
+parentSeason.addEventListener('change', inheritStyle);
+function previewCost() {
+  videoForecast.render(episodeCount.valueAsNumber, null, Array.from(source.value).length);
+}
+episodeCount.addEventListener('input', previewCost);
+videoForecast.init(previewCost);
 function updateCount() {
   count.textContent = source.value.length.toLocaleString('ru-RU');
+  previewCost();
 }
 source.addEventListener('input', () => {
   document.querySelector('#source-file').value = '';
@@ -96,6 +120,10 @@ document.querySelector('#source-file').addEventListener('change', async event =>
     const text = decoded.replaceAll('\r\n', '\n');
     if (!text.trim() || text.length > source.maxLength) {
       error.textContent = 'Выберите непустой файл до 120 000 символов. Текст в форме сохранён.';
+      input.value = '';
+      return;
+    }
+    if (source.value && !confirm('Заменить текущий текст содержимым файла?')) {
       input.value = '';
       return;
     }
@@ -158,15 +186,20 @@ form.addEventListener('submit', async event => {
   button.disabled = true;
   const data = Object.fromEntries(new FormData(form));
   data.episode_count = Number(data.episode_count);
-  if (await submit('/seasons', data)) {
+  const created = await submit('/seasons', data);
+  if (created) {
     form.reset();
+    inheritStyle();
+    languageHint();
     updateCount();
   }
   button.disabled = false;
   await refresh();
+  if (created) document.querySelector("#library").focus();
 });
 function action(card, season, label, path) {
   const button = add(card, 'button', label);
+  if (path === 'render' && season.status === 'planned') button.className = 'secondary';
   button.onclick = async () => {
     button.disabled = true;
     await submit('/seasons/' + season.id + '/' + path);
@@ -174,40 +207,142 @@ function action(card, season, label, path) {
     button.disabled = false;
   };
 }
+function libraryPanel(card, season) {
+  const panel = add(card, 'details', '');
+  add(panel, 'summary', 'Библиотека · Образы, локации и кадры');
+  const gallery = add(panel, 'div', '');
+  gallery.className = 'gallery';
+  function tile(title, url, description) {
+    const item = add(gallery, 'div', '');
+    if (url) {
+      const link = add(item, 'a', '');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      const img = add(link, 'img', '');
+      img.alt = title;
+      img.loading = 'lazy';
+      img.src = url;
+    }
+    add(item, 'strong', title);
+    add(item, 'p', description).className = 'hint';
+  }
+  panel.ontoggle = async () => {
+    if (!panel.open || gallery.childElementCount) return;
+    try {
+      const data = await request('/studio/seasons/' + season.id + '/library');
+      if (season.art_direction) tile('Стиль сезона', null, season.art_direction);
+      for (const e of data.entities) {
+        const type = e.kind === 'character' ? 'Персонаж' : 'Локация';
+        tile(type + ' · ' + e.name, e.image, [
+          e.inherited_from && 'Из предыдущего сезона', e.description,
+          e.wardrobe && 'Одежда — ' + e.wardrobe, e.expressions && 'Мимика — ' + e.expressions,
+          !e.image && season.mode === 'live' && 'Эталон ещё не создан'
+        ].filter(Boolean).join(String.fromCharCode(10)));
+      }
+      for (const f of data.frames) {
+        tile('Серия ' + f.episode + ' · План ' + f.shot + (f.ending ? ' · Финал' : ''), f.image,
+          [f.reused && 'Из кеша', f.location !== 'unknown' && f.location, f.continuity]
+            .filter(Boolean).join(String.fromCharCode(10)));
+      }
+      if (!gallery.childElementCount) tile('Библиотека пуста', null, 'Кадры появятся после сборки аниматика.');
+    } catch (failure) { gallery.textContent = failure.message; }
+  };
+}
 function voices(card, season) {
   const panel = add(card, 'details', '');
-  add(panel, 'summary', 'Голоса персонажей');
+  add(panel, 'summary', 'Голоса рассказчика и персонажей');
   const editor = add(panel, 'div', '');
   panel.ontoggle = async () => {
     if (!panel.open || editor.childElementCount) return;
     try {
       const lore = await request('/projects/' + season.id + '/lore');
-      for (const entity of lore.filter(entry => entry.kind === 'character')) {
+      const roles = lore.filter(entry => ['narrator','character'].includes(entry.kind))
+        .sort((a,b) => Number(b.kind === 'narrator') - Number(a.kind === 'narrator'));
+      let catalog = [];
+      if (season.mode === 'live') {
+        try {
+          catalog = await request('/admin/api/voices', {headers:{'X-Studio-Admin':'1'}});
+        } catch {
+          add(editor, 'p', 'Библиотека ElevenLabs недоступна. Можно ввести Voice ID вручную.').className = 'hint';
+        }
+      }
+      const selectors = new Map();
+      function markTaken() {
+        for (const [role, select] of selectors) {
+          for (const option of select.options) {
+            option.disabled = !!option.value && roles.some(other =>
+              other !== role && other.voice_id === option.value);
+          }
+        }
+      }
+      const player = document.createElement('audio');
+      player.controls = true;
+      player.preload = 'none';
+      for (const entity of roles) {
         const row = add(editor, 'form', '');
-        const label = add(row, 'label', entity.name);
-        const input = add(label, 'input', '');
+        const label = add(row, 'label', entity.name + ' · ' + (entity.voice_name ||
+          (entity.voice_id ? 'Назначен вручную' : 'Автоподбор перед озвучкой')));
+        if (season.mode === 'mock') continue;
+        const select = add(label, 'select', '');
+        selectors.set(entity, select);
+        select.add(new Option('Ввести Voice ID вручную', ''));
+        for (const voice of catalog) select.add(new Option(voice.name, voice.id));
+        const input = add(row, 'input', '');
         input.placeholder = 'ElevenLabs Voice ID';
-        input.value = entity.voice_id && !entity.voice_id.startsWith('mock-') ? entity.voice_id : '';
+        input.setAttribute('aria-label', 'Voice ID · ' + entity.name);
+        input.value = entity.voice_id || '';
         input.required = true;
-        add(row, 'button', 'Сохранить голос');
+        const listen = add(row, 'button', 'Прослушать');
+        listen.type = 'button';
+        listen.className = 'secondary';
+        const save = add(row, 'button', 'Сохранить голос');
+        const status = add(row, 'p', '');
+        status.setAttribute('role','status');
+        function choose() {
+          player.pause();
+          player.remove();
+          const voice = catalog.find(v => v.id === select.value);
+          input.hidden = !!voice;
+          if (voice) input.value = voice.id;
+          const sample = catalog.find(v => v.id === input.value)?.sample;
+          listen.disabled = !sample;
+          listen.textContent = sample ? 'Прослушать' : 'Нет демозаписи';
+          status.textContent = '';
+          listen.onclick = async () => {
+            try {
+              player.src = sample;
+              row.append(player);
+              await player.play();
+            } catch { status.textContent = 'Не удалось открыть демозапись ElevenLabs.'; }
+          };
+        }
+        select.value = catalog.some(v => v.id === input.value) ? input.value : '';
+        select.onchange = choose;
+        input.oninput = choose;
+        choose();
         row.onsubmit = async event => {
           event.preventDefault();
-          const status = add(row, 'span', '');
+          const voiceId = input.value.trim();
+          save.disabled = true;
           try {
             await request('/projects/' + season.id + '/lore/' + entity.id + '/voice', {
               method:'PATCH', headers:{'Content-Type':'application/json'},
-              body:JSON.stringify({voice_id:input.value.trim()})
+              body:JSON.stringify({voice_id:voiceId})
             });
+            entity.voice_id = voiceId;
+            label.firstChild.textContent = entity.name + ' · ' +
+              (catalog.find(v => v.id === voiceId)?.name || 'Назначен вручную');
+            markTaken();
             status.textContent = 'Сохранено';
           } catch (failure) {
             status.textContent = failure.message;
-          }
+          } finally { save.disabled = false; }
         };
       }
-      if (!editor.childElementCount) add(editor, 'p', 'Персонажи пока не найдены.');
-    } catch (failure) {
-      error.textContent = failure.message;
-    }
+      markTaken();
+      if (!roles.length) add(editor, 'p', 'Голоса пока не назначены.');
+    } catch (failure) { editor.textContent = failure.message; }
   };
 }
 function assetURL(run, path) {
@@ -335,6 +470,8 @@ async function refresh() {
       form.querySelector('button').disabled = true;
       return;
     }
+    document.querySelector('#total').textContent = index.seasons.length;
+    document.querySelector('#empty').hidden = !!index.seasons.length;
     for (const entry of [...index.seasons].reverse()) {
       const previous = document.getElementById('card-' + entry.id);
       if (versions.get(entry.id) === entry.version ||
@@ -344,12 +481,25 @@ async function refresh() {
       if (busy || previous?.contains(document.activeElement) &&
           document.activeElement.matches('input, textarea')) continue;
       const {season, episodes} = state;
+      const existingOption = Array.from(parentSeason.options).find(option => option.value === season.id);
+      if (season.mode === studioMode && ['planned','preview_ready','completed'].includes(season.status)) {
+        if (!existingOption) {
+          const option = new Option(season.title + ' · ' + state.style_label, season.id);
+          option.dataset.style = season.animation_style;
+          parentSeason.add(option, 1);
+        }
+      } else if (existingOption) {
+        existingOption.remove();
+        inheritStyle();
+      }
+      document.querySelector('#inherit').hidden = parentSeason.options.length === 1;
       const byID = new Map(episodes.map(run => [run.id, run]));
       const open = new Set([...(previous?.querySelectorAll('details[open]') || [])].map(node => node.id));
       const card = document.createElement('article');
       card.id = 'card-' + entry.id;
-      add(card, 'h2', season.title);
-      add(card, 'p', 'Стиль: ' + state.style_label).className = 'hint';
+      add(card, 'h3', season.title);
+      const lang = language.querySelector('option[value="' + season.language + '"]');
+      add(card, 'p', state.style_label + ' · ' + (lang?.textContent || 'Как в оригинале')).className = 'hint';
       const mode = season.mode || index.mode;
       const canEdit = !state.busy && mode === index.mode;
       const canGenerate = canEdit && state.enable_video;
@@ -367,13 +517,30 @@ async function refresh() {
       }
       if (state.busy) add(card, 'p', 'Задача в очереди или выполняется').setAttribute('role', 'status');
       if (season.error) add(card, 'p', season.error).className = 'error';
+      if (season.cast_warning && season.status === 'planned') {
+        add(card, 'p', 'Подбор голосов не завершён. ' + season.cast_warning +
+          ' Повторим перед озвучкой.').className = 'error';
+      }
+      if (mode === 'live' && season.language !== 'source' && season.outline.length) {
+        add(card, 'a', 'Скачать перевод TXT').href = '/seasons/' + season.id + '/translation.txt';
+      }
       if (canEdit && ['pending','planning','plan_failed'].includes(season.status)) {
         action(card, season, 'Продолжить планирование', 'plan');
       }
       if (['planned','preview_ready'].includes(season.status)) {
         const shots = episodes.reduce((total, run) => total + run.scenes.length, 0);
-        const estimate = canGenerate ? ' · ' + (shots * state.clip_seconds) + ' с видео без повторов' : '';
+        const speech = episodes.reduce((total, run) => total + run.scenes.reduce((sum, scene) =>
+          sum + [...scene.narration].length + scene.dialogue.reduce((n, line) => n + [...line.text].length, 0), 0), 0);
+        const money = amount => amount.toLocaleString('ru-RU', {maximumFractionDigits:2}) + ' ₸';
+        const estimate = canGenerate ? ' · ' + (shots * state.clip_seconds) + ' с видео без повторов' +
+          ' · Видео ≈ ' + money(shots * state.clip_kzt) : '';
         add(card, 'p', 'Серий — ' + episodes.length + ' · Планов — ' + shots + estimate).className = 'summary';
+        if (canGenerate && state.enable_audio) {
+          const suffix = season.status === 'preview_ready' ? ' · Готовые записи используются повторно.' : '';
+          add(card, 'p', 'Озвучка по сценарию · ' + speech.toLocaleString('ru-RU') + ' симв. ≈ ' +
+            money(speech * state.speech_kzt) + ' · Видео и речь в LIVE ≈ ' +
+            money(shots * state.clip_kzt + speech * state.speech_kzt) + suffix).className = 'summary';
+        }
       }
       if (canGenerate && ['planned','previewing','preview_failed'].includes(season.status)) {
         action(card, season, 'Собрать аниматики', 'preview');
@@ -385,12 +552,13 @@ async function refresh() {
         const script = add(card, 'a', 'Скачать сценарий TXT');
         script.href = '/seasons/' + season.id + '/script.txt';
       }
-      if (canEdit && state.enable_audio && season.status === 'planned') voices(card, season);
+      if (canEdit && state.enable_audio && state.enable_video && season.status === 'planned') voices(card, season);
+      if (season.outline.length) libraryPanel(card, season);
       if (season.bible) {
         const bible = add(card, 'details', '');
         bible.id = season.id + '-bible';
         bible.open = open.has(bible.id);
-        add(bible, 'summary', 'Библия сериала');
+        add(bible, 'summary', 'Мир и персонажи');
         add(bible, 'p', season.bible);
       }
       season.episode_ids.forEach((id, index) => {
@@ -472,8 +640,14 @@ async function refresh() {
   }
 }
 refresh();
-setInterval(refresh, 3000);
-</script></body></html>""".replace("{{STYLES}}", "".join(
+function refreshVisible() {
+  if (!document.hidden) refresh();
+}
+document.addEventListener('visibilitychange', refreshVisible);
+setInterval(refreshVisible, 3000);
+</script></body></html>""".replace("{{LANGUAGES}}", "".join(
+    f'<option value="{code}">{name}</option>' for code, name in LANGUAGES.items()
+)).replace("{{STYLES}}", "".join(
     f'<option value="{style.value}">{style.label}</option>' for style in AnimationStyle
 ))
 

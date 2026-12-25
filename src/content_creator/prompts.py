@@ -15,10 +15,16 @@ the episode's key events and their causes. Use the canonical names, wardrobe, lo
 prop states from the series context. Show the opening_state in the opening shots where it
 is relevant. End the final shot on the source-supported closing_state in the end_frame,
 including its key visible changes. Do not introduce events from later excerpts. Write
-narration and dialogue in the source language and image, camera and movement prompts in
-English. Include each speaker's exact name in characters. Do not repeat spoken dialogue in
+narration and dialogue in the language of the supplied excerpt. Keep the author's
+off-screen voice in narration only, never in dialogue. When the excerpt is purely
+narrative, use one neutral narrator and do not invent speakers. Write image, camera
+and movement prompts in English. Include each speaker's exact name in characters. Do not repeat spoken dialogue in
 narration. Fill camera, continuity and end_frame. Leave narration empty when the picture
 or dialogue tells the story. Prefer one clear physical action per shot.
+Match returning people and locations to the exact canonical names in the supplied library,
+even when the dialogue language changes. Include every visible character in characters.
+Specify the expression of each visible character and any source-driven outfit changes in
+continuity. Do not change facial identity, age, hairstyle or wardrobe without story evidence.
 """
 
 REPAIR_STORYBOARD = """
@@ -31,6 +37,14 @@ LOREKEEPER = """
 Ты хранитель лора. Извлеки только реально упомянутых персонажей и важные повторяющиеся
 локации. Дай точное описание, стабильный английский visual_anchor для генерации референсов
 и voice_description для персонажей. Не создавай дубликаты с разным написанием имени.
+Use kind=character for every speaker. For voice_description use English casting tags
+inferred from the source: male/female, young/middle aged/old, tone and delivery.
+Omit unknown traits. Do not include the off-screen narrator as a character.
+Include every visible character and each named location (kind=location), even if used once.
+Copy the exact character and location names from the storyboard. In visual_anchor describe
+stable face shape, eyes, hair, proportions, identifying marks, or a location's layout and materials.
+For characters provide wardrobe (signature outfit, colors, accessories) and expressions
+(typical facial expressions) in concise English. Leave both empty for locations.
 """
 
 FOCUS_GROUP = """

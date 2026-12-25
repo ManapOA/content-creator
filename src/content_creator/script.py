@@ -44,6 +44,7 @@ def season_script(season: Season, episodes: list[PipelineRun], lore: list[LoreEn
     sections = [season.title]
     if season.bible:
         sections.append("БИБЛИЯ СЕРИАЛА\n" + season.bible)
+    lore = [item for item in lore if item.kind != "narrator"]
     if lore:
         sections.append("ПЕРСОНАЖИ И ЛОКАЦИИ")
         for item in lore:

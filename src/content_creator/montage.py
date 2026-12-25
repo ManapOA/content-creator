@@ -77,7 +77,7 @@ def render_episode(binary: str, directory: Path, scenes: list[Scene],
                 duration = audio.getnframes() / audio.getframerate()
             caption = " ".join(str(line.metadata.get("text", "")).split())
             if caption:
-                speaker = line.metadata.get("character")
+                speaker = None if line.metadata.get("narration") else line.metadata.get("character")
                 label = f"{speaker}: {caption}" if speaker else caption
                 entries.append(
                     f"{len(entries) + 1}\n{srt_time(offset + elapsed)} --> "

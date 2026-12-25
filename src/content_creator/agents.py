@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import prompts
 from .ai import OpenAIRoleEngine
+from .casting import cast, speech_model
 from .config import SPEECH_MODEL
 from .models import (
     Artifact,
@@ -123,21 +124,22 @@ class LorekeeperAgent:
     def synchronize(self, run_id: str, project_id: str, scenes: Iterable[Scene],
                     create_art: bool = True, discover: bool = True,
                     style_prompt: str = "") -> list[Artifact]:
-        existing_items = self.repository.get_lore(project_id)
+        existing_items = [e for e in self.repository.get_lore(project_id) if e.kind != "narrator"]
         existing = {(e.name, e.kind): e for e in existing_items}
         artifacts: list[Artifact] = []
         scene_list = list(scenes)
+        candidates: list[LoreEntity | LoreCandidate] = []
         if not discover:
             names = {name for scene in scene_list for name in [*scene.characters, scene.location]}
             candidates = [entity for entity in existing_items if entity.name in names]
         elif self.ai:
-            candidates = self.ai.structured(
+            candidates.extend(self.ai.structured(
                 role="Агент 3 — хранитель лора", instructions=prompts.LOREKEEPER,
                 payload={"existing_lore": [x.model_dump(include={
                     "name", "kind", "description", "visual_anchor",
                 }) for x in existing_items],
                          "scenes": [x.model_dump() for x in scene_list]}, output_type=LoreResult,
-            ).entities
+            ).entities)
         else:
             names = sorted({name for scene in scene_list for name in scene.characters})
             candidates = [LoreCandidate(
@@ -145,15 +147,30 @@ class LorekeeperAgent:
                 description=f"Персонаж {name}; описание требует уточнения моделью анализа.",
                 visual_anchor=f"character sheet, consistent face, {name}, neutral background")
                 for name in names]
+        if discover:
+            # A missing model entry must not drop a recurring speaker or location.
+            known = {(c.name, c.kind) for c in candidates}
+            for scene in scene_list:
+                for name, kind in [*((n, "character") for n in scene.characters),
+                                   (scene.location, "location")]:
+                    if name and name != "unknown" and (name, kind) not in known:
+                        candidates.append(LoreCandidate(name=name, kind=kind, description=name,
+                                                        visual_anchor=f"{kind}: {name}"))
+                        known.add((name, kind))
+        processed = set()
         for candidate in candidates:
+            if candidate.kind not in {"character", "location"}:
+                continue
+            if (candidate.name, candidate.kind) in processed:
+                continue
+            processed.add((candidate.name, candidate.kind))
             entity = existing.get((candidate.name, candidate.kind)) or LoreEntity(
                 project_id=project_id,
                 name=candidate.name, kind=candidate.kind, description=candidate.description,
                 visual_anchor=(f"{style_prompt}. {candidate.visual_anchor}"
                                if style_prompt else candidate.visual_anchor),
-                voice_id=None if self.ai else (
-                    f"mock-{re.sub(r'[^a-zа-я0-9]+', '-', candidate.name.lower())}"
-                ),
+                voice_description=candidate.voice_description,
+                wardrobe=candidate.wardrobe, expressions=candidate.expressions,
             )
             entity = self.repository.upsert_lore(entity)
             if create_art and not any(
@@ -224,21 +241,23 @@ class FocusGroupAgent:
 
 
 class AudioAgent:
-    def __init__(self, repository: Repository, media: MockMediaProvider | LiveMediaProvider,
-                 narrator_voice_id: str = "mock-narrator"):
+    def __init__(self, repository: Repository, media: MockMediaProvider | LiveMediaProvider):
         self.repository = repository
         self.media = media
-        self.narrator_voice_id = narrator_voice_id
 
     def generate(self, run_id: str, project_id: str, scenes: list[Scene],
-                 existing: list[Artifact] | None = None) -> Iterator[Artifact]:
-        lore = {e.name: e for e in self.repository.get_lore(project_id)}
+                 existing: list[Artifact] | None = None, language: str = "source") -> Iterator[Artifact]:
+        speakers = [line.character for scene in scenes for line in scene.dialogue]
+        if not speakers and not any(scene.narration for scene in scenes):
+            return
+        narrator = cast(self.repository, self.media.settings, project_id, speakers, language)
+        lore = {e.name: e for e in self.repository.get_lore(project_id) if e.kind == "character"}
         recordings = [a for a in existing or [] if a.kind == "dialogue_audio"]
         saved = {(a.scene_id, a.metadata.get("line_index")) for a in recordings}
         reusable = {
             (a.scene_id, a.metadata.get("character"), a.metadata.get("text"),
              a.metadata.get("voice_id")): a
-            for a in recordings if a.metadata.get("model", SPEECH_MODEL) == SPEECH_MODEL
+            for a in recordings if a.metadata.get("model", SPEECH_MODEL) == speech_model(language)
         }
         for scene in scenes:
             lines = [(line.character, line.text) for line in scene.dialogue]
@@ -247,17 +266,18 @@ class AudioAgent:
             for index, (character, text) in enumerate(lines):
                 if (scene.id, index) in saved:
                     continue
-                voice = lore.get(character)
-                voice_id = voice.voice_id if voice and voice.voice_id else self.narrator_voice_id
-                if voice_id.startswith("mock-"):
-                    voice_id = self.narrator_voice_id
+                is_narration = index == 0 and bool(scene.narration)
+                voice_id = narrator if is_narration else lore[character].voice_id
+                if not voice_id:
+                    raise ValueError("Озвучка: не назначен голос персонажа.")
                 key = (scene.id, character, text, voice_id)
                 if previous := reusable.get(key):
                     audio = previous.model_copy(update={
                         "metadata": {**previous.metadata, "reused": True, "character_cost": "0"},
                     })
                 else:
-                    audio = self.media.speech(run_id, scene, character, text, voice_id)
+                    audio = self.media.speech(run_id, scene, character, text, voice_id, language)
+                    audio.metadata["narration"] = is_narration
                     reusable[key] = audio
                 audio.metadata["line_index"] = index
                 yield audio
@@ -267,16 +287,25 @@ class QualityAgent:
     def __init__(self, ai: OpenAIRoleEngine | None = None):
         self.ai = ai
 
-    def inspect(self, scene: Scene, clip: Artifact) -> list[QualityIssue]:
+    def inspect(self, scene: Scene, clip: Artifact,
+                references: list[tuple[str, str]] | None = None) -> list[QualityIssue]:
         if not self.ai:
             return [] if scene.visual_prompt.strip() else [QualityIssue(
                 code="empty_visual", message="Пустой визуальный промпт")]
         preview = clip.metadata.get("preview_paths") or clip.metadata.get("preview_path")
         if not preview:
             return [QualityIssue(code="no_preview", message="Нет URL для Vision-проверки")]
+        refs = references or []
+        frames = [preview] if isinstance(preview, str) else preview
         result = self.ai.structured(
-            role="Агент 8 — контролёр качества", instructions=prompts.QUALITY + " Compare the ordered frames for visual continuity.",
-            payload={"scene": scene.model_dump()}, output_type=QualityResult, vision_url=preview,
+            role="Агент 8 — контролёр качества", instructions=prompts.QUALITY + """
+            The first images are labeled reference sheets in reference_order, followed by
+            ordered video frames. Compare the frames to the sheets and to each other.
+            Reject identity drift, face swaps, unexplained hair/clothing or location changes.
+            Allow changes in pose, expression, perspective and story-directed outfit changes.
+            Do not interpret a reference sheet layout as part of the video.""",
+            payload={"scene": scene.model_dump(), "reference_order": [name for name, _ in refs]},
+            output_type=QualityResult, vision_url=[path for _, path in refs] + frames,
         )
         return [] if result.accepted else (result.issues or [QualityIssue(
             code="rejected", message="The visual reviewer rejected this shot"

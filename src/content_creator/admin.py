@@ -6,10 +6,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 
-from . import usage
+from . import casting, usage
 from .admin_settings import AdminSettings, AdminSettingsError
 from .config import Settings
 
@@ -76,6 +77,32 @@ def admin_router(current: Callable[[], Settings]) -> APIRouter:
         if days not in {0, 1, 7, 30}:
             raise HTTPException(400, "Неизвестный период.")
         return usage.summary(current(), days)
+
+    @router.get("/api/voices")
+    def voices():
+        active = current()
+        if not active.enable_audio or active.mode != "live":
+            return []
+        try:
+            library = casting.catalog(active)
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            raise HTTPException(502, "Не удалось загрузить библиотеку голосов ElevenLabs.") from exc
+        return [{"id": v["voice_id"], "name": v.get("name") or v["voice_id"],
+                 "sample": v.get("preview_url") or ""} for v in library]
+
+    @router.get("/api/forecast")
+    def forecast():
+        active = current()
+        spent, unpriced = usage.monthly_spend(active)
+        return {
+            "rates": usage.VIDEO_RATES, "spent": spent, "unpriced": unpriced,
+            "speech": usage.SPEECH_PER_THOUSAND,
+            "settings": active.model_dump(include={
+                "mode", "enable_video", "enable_audio", "fal_resolution", "video_clip_seconds",
+                "max_scenes", "max_video_seconds", "max_manual_video_seconds",
+                "max_qc_retries", "usd_kzt", "monthly_budget_kzt",
+            }),
+        }
 
     @router.get("/api/settings")
     def settings():

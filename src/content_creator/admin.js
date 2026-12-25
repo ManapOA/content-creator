@@ -290,6 +290,17 @@ function loadFormat(size, disabled) {
 orientation.addEventListener('input', () => {
   fillSizes(Math.min(exportSize.selectedIndex, formats[orientation.value].sizes.length - 1));
 });
+function previewCost() {
+  if (!config) return;
+  const draft = {};
+  for (const [name, el] of controls) {
+    const key = name.slice(3).toLowerCase();
+    draft[key] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? el.valueAsNumber : el.value;
+  }
+  videoForecast.render($('forecast-count').valueAsNumber, draft,
+    Math.max(0, Math.floor($('forecast-speech').valueAsNumber || 0)));
+}
+videoForecast.init(previewCost);
 function updateDraft() {
   if (!config) return;
   const read = name => value(controls.get('CC_' + name));
@@ -302,6 +313,7 @@ function updateDraft() {
     ? 'Планов в эпизоде при включённом видео — до ' + capacity + '. Ручных дублей — до ' + Math.floor(Number(read('MAX_MANUAL_VIDEO_SECONDS')) / length) + '.'
     : 'При включённом видео бюджета должно хватить хотя бы на один клип.';
   const count = Object.keys(changes()).length;
+  previewCost();
   $('actions').hidden = !count;
   $('changes').textContent = 'Несохранённых изменений — ' + count;
   message('save-error', '');
@@ -361,6 +373,7 @@ function navigate() {
   conceal();
   const tabs = ['usage','keys','models','limits'];
   const current = tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'usage';
+  $('preview-cost').hidden = !['models','limits'].includes(current);
   for (const id of tabs) {
     $(id).hidden = id !== current;
     const a = document.querySelector('nav a[href="#' + id + '"]');

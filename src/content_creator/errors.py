@@ -22,7 +22,7 @@ def public_pipeline_error(error: Exception) -> str:
         logger.warning("Pipeline timeout (%s)", type(error).__name__)
         return "Время ожидания истекло. Если получен ID fal, задачу можно продолжить."
     message = str(error)
-    known = ("fal submission is unconfirmed", "Video budget limit", "Новый дубль", "Режим запуска",
+    known = ("Озвучка:", "fal submission is unconfirmed", "Video budget limit", "Новый дубль", "Режим запуска",
              "Invalid episode boundaries", "Scene ", "Storyboard ")
     if type(error) in {RuntimeError, ValueError} and message.startswith(known):
         return message[:240]

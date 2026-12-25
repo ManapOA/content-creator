@@ -12,7 +12,8 @@ from pathlib import Path
 import httpx
 
 from . import usage
-from .config import SPEECH_MODEL, Settings
+from .casting import speech_model
+from .config import Settings
 from .models import Artifact, FalClipAttempt, FalQueueJob, LoreEntity, Scene
 from .montage import ffmpeg, render_episode
 
@@ -70,9 +71,11 @@ class MockMediaProvider:
         })
         return Artifact(kind="concept_art", path=path, metadata={"lore_id": entity.id})
 
-    def speech(self, run_id: str, scene: Scene, character: str, text: str, voice_id: str) -> Artifact:
-        name = speech_filename(scene, SPEECH_MODEL, voice_id, character, text)
-        metadata = {"character": character, "voice_id": voice_id, "text": text, "model": SPEECH_MODEL}
+    def speech(self, run_id: str, scene: Scene, character: str, text: str, voice_id: str,
+               language: str = "source") -> Artifact:
+        model = speech_model(language)
+        name = speech_filename(scene, model, voice_id, character, text)
+        metadata = {"character": character, "voice_id": voice_id, "text": text, "model": model}
         path = self.assets.json(run_id, name + ".json", {"provider": "mock-audio", **metadata})
         return Artifact(kind="dialogue_audio", path=path, scene_id=scene.id, metadata=metadata)
 
@@ -129,27 +132,38 @@ class LiveMediaProvider:
         return Path(path).is_file() and (self.settings.mode == "mock" or Path(path).suffix != ".json")
 
     def concept_art(self, run_id: str, entity: LoreEntity) -> Artifact:
-        prompt = f"Character or location reference, plain background. {entity.visual_anchor}"
+        if entity.kind == "character":
+            prompt = (
+                "Single character reference sheet, plain background. One full-body view and "
+                "close-ups of the SAME face in front and three-quarter views, neutral and "
+                "expressive. Identical facial structure, age, hair and clothing. No text. "
+                f"{entity.visual_anchor}. Signature wardrobe: {entity.wardrobe}. "
+                f"Expressions: {entity.expressions}"
+            )
+        else:
+            prompt = f"Location master reference, wide view, consistent layout, no people. {entity.visual_anchor}"
         url, task_id = self.tracked_image(run_id, f"concept_{entity.id}", prompt, [])
         path = self.assets.download(run_id, url, f"concept_{entity.id}.png")
         return Artifact(kind="concept_art", path=path,
                         metadata={"lore_id": entity.id, "source_url": url, "task_id": task_id})
 
-    def speech(self, run_id: str, scene: Scene, character: str, text: str, voice_id: str) -> Artifact:
-        name = speech_filename(scene, SPEECH_MODEL, voice_id, character, text)
+    def speech(self, run_id: str, scene: Scene, character: str, text: str, voice_id: str,
+               language: str = "source") -> Artifact:
+        model = speech_model(language)
+        name = speech_filename(scene, model, voice_id, character, text)
         path = self.assets.directory(run_id) / (name + ".mp3")
         usage.check_budget(self.settings)
         response = httpx.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             params={"output_format": "mp3_44100_128"},
             headers={"xi-api-key": self.settings.elevenlabs_api_key},
-            json={"text": text, "model_id": SPEECH_MODEL}, timeout=120,
+            json={"text": text, "model_id": model, **({"language_code": "kk"} if language == "kk" else {})}, timeout=120,
         )
         response.raise_for_status()
-        usage.record_speech(self.settings, len(text))
+        usage.record_speech(self.settings, len(text), model)
         path.write_bytes(response.content)
         return Artifact(kind="dialogue_audio", path=str(path), scene_id=scene.id, metadata={
-            "character": character, "voice_id": voice_id, "text": text, "model": SPEECH_MODEL,
+            "character": character, "voice_id": voice_id, "text": text, "model": model,
             "character_cost": response.headers.get("character-cost"),
         })
 
@@ -162,9 +176,10 @@ class LiveMediaProvider:
     def shot_frame(self, run_id: str, scene: Scene, references: list[tuple[str, str]],
                    ending: bool = False) -> Artifact:
         references = [(name, path) for name, path in references if Path(path).is_file()
-                      and Path(path).suffix.lower() in {".png", ".jpeg", ".jpg", ".webp"}][:3]
+                      and Path(path).suffix.lower() in {".png", ".jpeg", ".jpg", ".webp"}][:16]
         prompt = scene.end_frame if ending else scene.visual_prompt
-        prompt = f"Single film frame. {scene.camera}. {scene.continuity}. {prompt}"
+        prompt = (f"Single film frame, never a grid or reference sheet. Preserve each referenced "
+                  f"identity, face and environment. {scene.camera}. {scene.continuity}. {prompt}")
         kind = "shot_end" if ending else "shot_frame"
         url, task_id = self.tracked_image(run_id, f"{kind}_{scene.id}", prompt, references)
         path = self.assets.download(run_id, url, f"{kind}_{scene.id}.png")

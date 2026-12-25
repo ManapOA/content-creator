@@ -9,6 +9,9 @@ from datetime import UTC, datetime, timedelta
 from .config import ASTRA_MODEL, SPEECH_MODEL, Settings
 
 _NANOS = 1_000_000_000  # Preserve sub-cent charges when summing many small requests.
+# USD per generated second, https://fal.ai/models/minimax/h3-max/image-to-video/api
+VIDEO_RATES = {"480p": 0.05, "768p": 0.08, "1080p": 0.16}
+SPEECH_PER_THOUSAND = 0.08
 
 
 class UsageLimitError(RuntimeError):
@@ -79,8 +82,8 @@ def record_tokens(settings: Settings, kind: str, role: str, counts: dict) -> Non
             output_tokens=outgoing or 0, cached_tokens=cached)
 
 
-def record_speech(settings: Settings, characters: int) -> None:
-    _record(settings, "elevenlabs", SPEECH_MODEL, "speech", 0.08 * characters / 1000,
+def record_speech(settings: Settings, characters: int, model: str = SPEECH_MODEL) -> None:
+    _record(settings, "elevenlabs", model, "speech", SPEECH_PER_THOUSAND * characters / 1000,
             characters=characters)
 
 
@@ -99,7 +102,7 @@ def record_image(settings: Settings, task_id: str, counts: dict | None = None) -
 
 
 def record_video(settings: Settings, task_id: str, seconds: int, resolution: str) -> None:
-    rate = {"480p": 0.05, "768p": 0.08, "1080p": 0.16}.get(resolution.lower())
+    rate = VIDEO_RATES.get(resolution.lower())
     _record(settings, "fal", "minimax/h3-max", "video", seconds * rate if rate else None,
             task_id=task_id, video_seconds=seconds)
 
@@ -109,12 +112,19 @@ def _month_start() -> str:
     return local.astimezone(UTC).isoformat()
 
 
+def monthly_spend(settings: Settings) -> tuple[float, int]:
+    with _connect(settings) as con:
+        spent, unpriced = con.execute(
+            """SELECT COALESCE(SUM(usd_nanos), 0), COUNT(*) - COUNT(usd_nanos)
+               FROM usage_events WHERE created_at >= ?""", (_month_start(),)
+        ).fetchone()
+    return spent / _NANOS, unpriced
+
+
 def check_budget(settings: Settings) -> None:
     if settings.monthly_budget_kzt:
-        with _connect(settings) as con:
-            spent = con.execute("SELECT SUM(usd_nanos) FROM usage_events WHERE created_at >= ?",
-                                (_month_start(),)).fetchone()[0] or 0
-        if spent / _NANOS * settings.usd_kzt >= settings.monthly_budget_kzt:
+        spent, _ = monthly_spend(settings)
+        if spent * settings.usd_kzt >= settings.monthly_budget_kzt:
             raise UsageLimitError("Достигнут месячный лимит расходов. Проверьте бюджет в админке.")
 
 

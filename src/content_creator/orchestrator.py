@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from pathlib import Path
 from typing import Literal
 
 from .agents import (
@@ -34,8 +37,7 @@ class PipelineOrchestrator:
         self.archivist = ArchivistAgent(settings.scene_target_seconds, ai, capacity)
         self.lorekeeper = LorekeeperAgent(self.repository, media, ai)
         self.focus_group = FocusGroupAgent(ai)
-        narrator = settings.elevenlabs_narrator_voice_id or "mock-narrator"
-        self.audio = AudioAgent(self.repository, media, narrator)
+        self.audio = AudioAgent(self.repository, media)
         self.quality = QualityAgent(ai)
         self.editor = EditorAgent(media)
 
@@ -95,6 +97,8 @@ class PipelineOrchestrator:
         if len({scene.id for scene in run.scenes}) != len(run.scenes):
             raise ValueError("Storyboard contains duplicate shot IDs")
         if run.season_id:
+            for shot in run.scenes:
+                shot.characters = list(dict.fromkeys([*shot.characters, *(d.character for d in shot.dialogue)]))
             self.lorekeeper.synchronize(run.id, run.project_id, run.scenes, create_art=False,
                                         style_prompt=run.style_prompt)
         run.plan_ready = True
@@ -152,7 +156,7 @@ class PipelineOrchestrator:
         # AudioAgent skips lines already saved, including after an interrupted render.
         if self.settings.enable_audio:
             for audio in self.audio.generate(
-                run.id, run.project_id, run.scenes, run.artifacts,
+                run.id, run.project_id, run.scenes, run.artifacts, run.language,
             ):
                 run.artifacts.append(audio)
                 self.repository.save_run(run)
@@ -169,22 +173,51 @@ class PipelineOrchestrator:
             for key in ("visual_prompt", "end_frame") if (value := getattr(scene, key))
         })
 
+    def references(self, run: PipelineRun, scene: Scene) -> list[tuple[str, str]]:
+        lore = {(e.kind, e.name): e for e in self.repository.get_lore(run.project_id)}
+        result = []
+        for kind, name in [*(("character", n) for n in dict.fromkeys(scene.characters)),
+                           ("location", scene.location)]:
+            entity = lore.get((kind, name))
+            if not entity:
+                continue
+            path = next((p for p in entity.reference_assets if self.media.reference_available(p)), None)
+            if path:
+                result.append((f"{kind}: {name}", path))
+        return result[:16]
+
+    def frame(self, run: PipelineRun, scene: Scene, refs: list[tuple[str, str]],
+              ending: bool = False) -> Artifact:
+        """Only identical inputs in a related series may share a finished image."""
+        kind = "shot_end" if ending else "shot_frame"
+        library = run.library_id or run.project_id
+        inputs = ["h3-image-v1", run.mode, kind, self.settings.video_ratio,
+                  scene.end_frame if ending else scene.visual_prompt, scene.camera, scene.continuity]
+        fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False).encode())
+        for name, path in refs[:16]:
+            with Path(path).open("rb") as image:
+                fingerprint.update(name.encode())
+                fingerprint.update(hashlib.file_digest(image, "sha256").digest())
+        key = fingerprint.hexdigest()
+        cached = self.repository.cached_frame(library, key)
+        journal = self.settings.asset_dir / run.id / f".{kind}_{scene.id}.fal.json"
+        if cached and not journal.exists() and self.media.reference_available(cached):
+            return Artifact(kind=kind, scene_id=scene.id, path=cached, metadata={"reused": True})
+        image = self.media.shot_frame(run.id, scene, refs[:16], ending=ending)
+        self.repository.remember_frame(library, key, image.path)
+        return image
+
     def prepare_frames(self, run: PipelineRun) -> None:
-        lore = self.repository.get_lore(run.project_id)
         for scene in run.scenes:
             scene = self.styled_scene(run, scene)
             existing = {a.kind: a for a in run.artifacts if a.scene_id == scene.id}
-            references = [
-                (entity.name, path) for entity in lore
-                for name in [*scene.characters, scene.location] if entity.name == name
-                for path in [next((item for item in entity.reference_assets
-                                   if self.media.reference_available(item)), None)]
-                if path is not None
-            ]
+            if "shot_frame" in existing and (not scene.end_frame or "shot_end" in existing):
+                continue
+            references = self.references(run, scene)
             if "shot_frame" not in existing:
                 run.active_shot_id, run.media_phase = scene.id, "keyframes"
                 self.repository.save_run(run)
-                first = self.media.shot_frame(run.id, scene, references)
+                first = self.frame(run, scene, references)
                 run.artifacts.append(first)
                 self.repository.save_run(run)
             else:
@@ -192,8 +225,8 @@ class PipelineOrchestrator:
             if scene.end_frame and "shot_end" not in existing:
                 run.active_shot_id, run.media_phase = scene.id, "keyframes"
                 self.repository.save_run(run)
-                last = self.media.shot_frame(
-                    run.id, scene, [("start frame", first.path), *references], ending=True,
+                last = self.frame(
+                    run, scene, [("start frame", first.path), *references], ending=True,
                 )
                 run.artifacts.append(last)
                 self.repository.save_run(run)
@@ -368,16 +401,11 @@ class PipelineOrchestrator:
     def render_shots(self, run: PipelineRun) -> None:
         if run.season_id:
             self.prepare_frames(run)
-        lore = self.repository.get_lore(run.project_id)
         for scene in run.scenes:
             clips = [a for a in run.artifacts if a.kind == "video_clip" and a.scene_id == scene.id]
             if any(clip.metadata.get("qc") == "accepted" for clip in clips):
                 continue
-            references = [
-                (entity.name, path) for entity in lore
-                if entity.name in [*scene.characters, scene.location]
-                for path in entity.reference_assets[:1]
-            ]
+            references = self.references(run, scene)
             keyframe = next((a for a in run.artifacts if a.kind == "shot_frame"
                              and a.scene_id == scene.id), None)
             reference = keyframe.path if keyframe else (references[0][1] if references else None)
@@ -405,7 +433,7 @@ class PipelineOrchestrator:
                 run.stage = Stage.QUALITY
                 run.active_shot_id, run.media_phase = scene.id, "quality"
                 self.repository.save_run(run)
-                issues = self.quality.inspect(self.styled_scene(run, scene), clip)
+                issues = self.quality.inspect(self.styled_scene(run, scene), clip, references)
                 clip.metadata["qc"] = "rejected" if issues else "accepted"
                 if issues:
                     clip.metadata["issues"] = [issue.model_dump() for issue in issues]

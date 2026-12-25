@@ -84,7 +84,6 @@ class Settings(BaseSettings):
         if self.enable_audio:
             models["audio"] = f"elevenlabs/{SPEECH_MODEL}"
             checks["ELEVENLABS_API_KEY"] = bool(self.elevenlabs_api_key)
-            checks["ELEVENLABS_NARRATOR_VOICE_ID"] = bool(self.elevenlabs_narrator_voice_id)
         missing = [name for name, configured in checks.items() if not configured]
         return {"mode": self.mode, "models": models, "ready": self.mode == "mock" or not missing,
                 "checks": checks, "missing": missing}

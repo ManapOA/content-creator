@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "content-creator"
-version = "0.1.2"
+version = "0.2.0"
 description = "Agent pipeline for turning long-form fiction into short video scenes"
 readme = "README.md"
 requires-python = ">=3.11"

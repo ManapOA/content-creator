@@ -42,7 +42,6 @@ jobs:
           for path, marker in [
               ("windows/setup.iss", f"AppVersion={version}\n"),
               ("src/content_creator/__init__.py", f'__version__ = "{version}"'),
-              ("src/content_creator/api.py", f'version="{version}"'),
           ]:
               if marker not in Path(path).read_text(encoding="utf-8-sig"):
                   raise SystemExit("Check version in " + path)
